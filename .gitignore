@@ -1,0 +1,49 @@
+﻿# Secrets and generated files
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+*.p12
+*.pfx
+*secret*
+*credential*
+
+# YouTube and user data
+cookies.txt
+cookies*.txt
+subtitles/
+translation_cache/
+translation_cache_backup/
+*.srt
+*.vtt
+*.json3
+*.log
+*.bak
+*.tmp
+
+# Local media and private assets
+*.mp4
+*.mkv
+*.webm
+private/
+backgrounds/
+proxy*.json
+proxies/
+
+# Python and build output
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+env/
+build/
+dist/
+*.spec.bak
+
+# Editor and OS metadata
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

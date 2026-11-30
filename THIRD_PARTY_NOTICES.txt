@@ -1,0 +1,21 @@
+﻿POMELO v1.0.0 third-party notices
+
+The release bundles or depends on these open-source components. Their license
+terms and notices remain applicable to the corresponding component:
+
+- PySide6 / Qt 6: LGPL-3.0-or-later for the LGPL components; see Qt licensing
+  terms and the package documentation.
+- PyInstaller: GPL-2.0-or-later with the PyInstaller bootloader exception.
+- yt-dlp: Unlicense.
+- yt-dlp-ejs: MIT License.
+- openai-python: Apache License 2.0.
+- python-dotenv: BSD-3-Clause.
+- httpx/httpcore, websockets, pydantic, certifi and transitive packages:
+  retain the license metadata distributed with the packaged dependencies.
+
+The exact build versions are recorded in BUILD_DEPENDENCIES.txt in the
+portable package. The corresponding package license files are retained in the
+portable package where supplied by the dependency distributions. See
+LICENSES/THIRD_PARTY_LICENSES.md for the audit manifest and source links.
+
+

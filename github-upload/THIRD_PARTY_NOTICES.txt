@@ -1,0 +1,17 @@
+POMELO v1.1.0 third-party notices
+
+This release bundles or depends on the following open-source projects. Their
+original licenses and notices remain available from the respective packages.
+
+- PySide6 / Qt: LGPLv3 / GPLv3 and commercial licensing options
+- PyInstaller: GPLv2 with bootloader exception
+- yt-dlp: Unlicense
+- yt-dlp-ejs: MIT License
+- openai-python: Apache License 2.0
+- python-dotenv: BSD-3-Clause
+- FFmpeg / FFprobe: LGPL/GPL depending on the build configuration; the
+  executable is an external runtime component and must retain its notices.
+- DeepSeek ASR: remote service; no SDK is bundled for the multipart endpoint.
+
+The exact package versions used for a build are recorded by the build
+environment and should be retained with the release archive.

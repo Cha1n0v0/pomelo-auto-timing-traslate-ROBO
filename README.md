@@ -2,20 +2,20 @@
 
 ![POMELO Logo](assets/pomelo_icon.png)
 
-POMELO 是一个面向 Windows 的 YouTube 字幕下载与翻译工具，提供图形界面、独立 Worker、字幕格式转换、DeepSeek 批量翻译、Cookie 导入管理和可选的界面个性化设置。
+POMELO 是一个简单易操作的字幕下载与翻译工具，通过ytdlp进行字幕获取，Deepseek进行翻译和语音识别。提供独立 Worker、字幕格式转换、DeepSeek 批量翻译、Cookie 导入管理和可选的界面个性化设置。
 
-品牌强调色：#33DD99。
 
 ## 功能
 
 - Windows x64 便携版：解压后运行 POMELO.exe。
 - GUI 与 Worker 分离，任务运行不会阻塞界面。
 - 下载 YouTube 人工字幕或自动字幕，并转换为 SRT。
+- 使用deepseek识别bilibili字幕并转化为SRT格式。
 - 使用 DeepSeek API 对 SRT 进行批量翻译、预览和进度统计。
 - 支持本地 SRT 翻译。
 - 支持 Netscape 格式 YouTube Cookie 的导入、替换和清除。
 - 支持自定义字幕输出目录与界面背景。
-- 当前 v1.0.0 仅支持 DeepSeek API；OpenAI GPT、Kimi 及其他 API 服务商列入未来版本计划。
+- 基于 DeepSeek API
 
 
 ## Windows 便携版
@@ -76,7 +76,7 @@ test_api.py 是显式的手工 API 连通性测试，不属于无网络单元测
 
 ## 已知限制
 
-- v1.0.0 只支持 DeepSeek API。
+- 只支持 DeepSeek API。
 - YouTube、DeepSeek API 和 Deno challenge 依赖网络与第三方服务状态。
 - 需要登录验证时，用户必须自行提供合法且有效的 Cookie。
 - FFmpeg 不是当前字幕下载、JSON3/VTT 转 SRT 流程的强制依赖；其他媒体后处理场景可能仍需自行安装。

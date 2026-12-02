@@ -33,14 +33,12 @@ POMELO 是一个简单易操作的字幕下载与翻译工具，通过ytdlp进�
 2. 打开 POMELO 的 API 设置窗口，填写 API Key、Base URL 和模型。
 3. 默认 Base URL 为 https://api.deepseek.com。
 4. 默认模型示例为 deepseek-chat。请以账户当前可用模型为准。
-5. API Key 只保存在本机用户数据目录，不要把它复制到源码目录、日志或提交记录。
 
 ## Cookie 导入
 
 1. 使用浏览器扩展或 yt-dlp 文档推荐的方法导出 YouTube 的 Netscape 格式 Cookie。
 2. 在 POMELO 左侧打开“Cookie 管理”，选择“导入 / 替换 Cookie”。
 3. 仅在 YouTube 匿名请求被拦截且你确认授权时使用 Cookie 重试。
-4. Cookie 保存在 %LOCALAPPDATA%\POMELO\cookies.txt。失效后请重新导出；不要把 Cookie 文件发送给他人或提交到 Git。
 
 参考：[yt-dlp Cookie FAQ](https://github.com/yt-dlp/yt-dlp/wiki/FAQ#how-do-i-pass-cookies-to-yt-dlp)。
 
@@ -67,8 +65,6 @@ python -m unittest test_gui.py test_translator.py
 ~~~powershell
 .\build.ps1
 ~~~
-
-构建脚本会执行语法检查、无网络单元测试、PyInstaller OneDir 构建、依赖版本记录、Deno 复制（若可用）、敏感文件扫描和 ZIP 打包。输出目录为 dist\POMELO\，ZIP 为 dist\POMELO-v1.1.0-win64-portable.zip。
 
 ## 已知限制
 

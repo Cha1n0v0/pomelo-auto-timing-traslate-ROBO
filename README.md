@@ -1,4 +1,4 @@
-﻿# POMELO v1.0.0
+﻿# POMELO v1.1.0
 
 ![POMELO Logo](assets/pomelo_icon.png)
 
@@ -56,13 +56,9 @@ Copy-Item .env.example .env
 python gui.py
 ~~~
 
-不需要真实 API 的单元测试：
-
 ~~~powershell
 python -m unittest test_gui.py test_translator.py
 ~~~
-
-test_api.py 是显式的手工 API 连通性测试，不属于无网络单元测试；请勿在自动化验证中运行它，也不要为发布包设置真实密钥。
 
 ## PyInstaller 构建
 
@@ -72,7 +68,7 @@ test_api.py 是显式的手工 API 连通性测试，不属于无网络单元测
 .\build.ps1
 ~~~
 
-构建脚本会执行语法检查、无网络单元测试、PyInstaller OneDir 构建、依赖版本记录、Deno 复制（若可用）、敏感文件扫描和 ZIP 打包。输出目录为 dist\POMELO\，ZIP 为 dist\POMELO-v1.0.0-win64-portable.zip。
+构建脚本会执行语法检查、无网络单元测试、PyInstaller OneDir 构建、依赖版本记录、Deno 复制（若可用）、敏感文件扫描和 ZIP 打包。输出目录为 dist\POMELO\，ZIP 为 dist\POMELO-v1.1.0-win64-portable.zip。
 
 ## 已知限制
 
@@ -80,6 +76,7 @@ test_api.py 是显式的手工 API 连通性测试，不属于无网络单元测
 - YouTube、DeepSeek API 和 Deno challenge 依赖网络与第三方服务状态。
 - 需要登录验证时，用户必须自行提供合法且有效的 Cookie。
 - FFmpeg 不是当前字幕下载、JSON3/VTT 转 SRT 流程的强制依赖；其他媒体后处理场景可能仍需自行安装。
+- 多人语音识别效果差
 
 ## 后续开发计划
 

@@ -1,21 +1,17 @@
-﻿POMELO v1.0.0 third-party notices
+POMELO v1.1.0 third-party notices
 
-The release bundles or depends on these open-source components. Their license
-terms and notices remain applicable to the corresponding component:
+This release bundles or depends on the following open-source projects. Their
+original licenses and notices remain available from the respective packages.
 
-- PySide6 / Qt 6: LGPL-3.0-or-later for the LGPL components; see Qt licensing
-  terms and the package documentation.
-- PyInstaller: GPL-2.0-or-later with the PyInstaller bootloader exception.
-- yt-dlp: Unlicense.
-- yt-dlp-ejs: MIT License.
-- openai-python: Apache License 2.0.
-- python-dotenv: BSD-3-Clause.
-- httpx/httpcore, websockets, pydantic, certifi and transitive packages:
-  retain the license metadata distributed with the packaged dependencies.
+- PySide6 / Qt: LGPLv3 / GPLv3 and commercial licensing options
+- PyInstaller: GPLv2 with bootloader exception
+- yt-dlp: Unlicense
+- yt-dlp-ejs: MIT License
+- openai-python: Apache License 2.0
+- python-dotenv: BSD-3-Clause
+- FFmpeg / FFprobe: LGPL/GPL depending on the build configuration; the
+  executable is an external runtime component and must retain its notices.
+- DeepSeek ASR: remote service; no SDK is bundled for the multipart endpoint.
 
-The exact build versions are recorded in BUILD_DEPENDENCIES.txt in the
-portable package. The corresponding package license files are retained in the
-portable package where supplied by the dependency distributions. See
-LICENSES/THIRD_PARTY_LICENSES.md for the audit manifest and source links.
-
-
+The exact package versions used for a build are recorded by the build
+environment and should be retained with the release archive.

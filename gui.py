@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import codecs
+import json
 import os
 import re
 import shutil
@@ -36,6 +37,7 @@ from PySide6.QtWidgets import (
 )
 
 from app_paths import (
+    bilibili_cookie_path,
     bundle_dir,
     cookie_path,
     default_output_dir,
@@ -45,7 +47,8 @@ from app_paths import (
     set_windows_app_user_model_id,
     worker_path,
 )
-from cookie_manager import clear_cookie_file, has_cookie_file, install_cookie_file
+from cookie_manager import clear_bilibili_cookie_file, clear_cookie_file, has_bilibili_cookie_file, has_cookie_file, install_bilibili_cookie_file, install_cookie_file
+from api_config import load_api_config
 
 
 PROJECT_DIR = Path(__file__).resolve().parent
@@ -71,6 +74,15 @@ PROGRESS_PATTERN = re.compile(
     r"(?P<percent>[\d.]+)%.*?输入 Token\s+(?P<input>\d+).*?"
     r"输出 Token\s+(?P<output>\d+).*?总 Token\s+(?P<total_tokens>\d+)"
 )
+ASR_PROGRESS_PATTERN = re.compile(r"ASR 进度：已完成\s+(?P<done>\d+)/(?:\s*)?(?P<total>\d+) 个片段\s+\|\s+上传音频\s+(?P<duration>\d+) ms")
+
+
+PROGRESS_EVENT_PREFIX = "PROGRESS_EVENT "
+CANONICAL_PROGRESS_PATTERN = re.compile(
+    r"总计\s+(?P<total>\d+)\s+条.*?已完成\s+(?P<done>\d+)\s+条.*?"
+    r"(?P<percent>[\d.]+)%.*?输入 Token\s+(?P<input>\d+).*?"
+    r"输出 Token\s+(?P<output>\d+).*?总计 Token\s+(?P<total_tokens>\d+)"
+)
 
 
 def pomelo_icon() -> QIcon:
@@ -87,7 +99,7 @@ def set_window_icon(window: QWidget) -> None:
 
 
 def parse_progress_line(line: str) -> dict[str, int | float] | None:
-    match = PROGRESS_PATTERN.search(line)
+    match = CANONICAL_PROGRESS_PATTERN.search(line) or PROGRESS_PATTERN.search(line)
     if not match:
         return None
     values: dict[str, int | float] = {
@@ -99,6 +111,23 @@ def parse_progress_line(line: str) -> dict[str, int | float] | None:
         "total_tokens": int(match.group("total_tokens")),
     }
     return values
+
+
+def parse_progress_event(line: str) -> dict[str, object] | None:
+    if not line.startswith(PROGRESS_EVENT_PREFIX):
+        return None
+    try:
+        payload = json.loads(line[len(PROGRESS_EVENT_PREFIX):])
+    except json.JSONDecodeError:
+        return None
+    return payload if isinstance(payload, dict) and isinstance(payload.get("phase"), str) else None
+
+
+def parse_asr_progress_line(line: str) -> dict[str, int] | None:
+    match = ASR_PROGRESS_PATTERN.search(line)
+    if not match:
+        return None
+    return {"done": int(match.group("done")), "total": int(match.group("total")), "uploaded_duration_ms": int(match.group("duration"))}
 
 
 def application_data_dir() -> Path:
@@ -296,21 +325,8 @@ class BackgroundWidget(QWidget):
 
 
 def load_env_values() -> dict[str, str]:
-    values = {"DEEPSEEK_API_KEY": "", "DEEPSEEK_BASE_URL": "", "DEEPSEEK_MODEL": ""}
-    config_path = env_path()
-    if config_path.exists():
-        for raw_line in config_path.read_text(encoding="utf-8-sig").splitlines():
-            line = raw_line.strip()
-            if not line or line.startswith("#") or "=" not in line:
-                continue
-            key, value = line.split("=", 1)
-            key = key.strip()
-            if key in values:
-                values[key] = value.strip().strip('"').strip("'")
-    values["DEEPSEEK_API_KEY"] = values["DEEPSEEK_API_KEY"] or os.getenv("DEEPSEEK_API_KEY", "")
-    values["DEEPSEEK_BASE_URL"] = values["DEEPSEEK_BASE_URL"] or os.getenv("DEEPSEEK_BASE_URL", "https://api.deepseek.com")
-    values["DEEPSEEK_MODEL"] = values["DEEPSEEK_MODEL"] or os.getenv("DEEPSEEK_MODEL", "deepseek-chat")
-    return values
+    config = load_api_config()
+    return {"DEEPSEEK_API_KEY": config.api_key, "DEEPSEEK_BASE_URL": config.base_url, "DEEPSEEK_MODEL": config.model}
 
 
 def save_env_values(values: dict[str, str]) -> None:
@@ -344,7 +360,11 @@ class CookieDialog(QDialog):
             self.setStyleSheet(parent.styleSheet())
         self.setMinimumWidth(560)
         layout = QVBoxLayout(self)
-        layout.addWidget(QLabel("YouTube Cookie 仅保存在本机用户应用数据目录，不会写入日志或发行包。"))
+        layout.addWidget(QLabel("平台 Cookie 分开保存，不会跨平台发送；仅用于用户授权访问的内容。"))
+        self.platform_combo = QComboBox()
+        self.platform_combo.addItems(["YouTube", "Bilibili"])
+        self.platform_combo.currentIndexChanged.connect(lambda _index: self.refresh())
+        layout.addWidget(self.platform_combo)
         self.status_label = QLabel()
         layout.addWidget(self.status_label)
         buttons = QHBoxLayout()
@@ -365,21 +385,24 @@ class CookieDialog(QDialog):
         self.refresh()
 
     def refresh(self) -> None:
-        self.status_label.setText("状态：已导入" if has_cookie_file() else "状态：未导入")
+        present = has_cookie_file() if self.platform_combo.currentIndex() == 0 else has_bilibili_cookie_file()
+        self.status_label.setText("状态：已导入" if present else "状态：未导入")
 
     def import_cookie(self) -> None:
         source, _ = QFileDialog.getOpenFileName(self, "选择 Netscape Cookie 文件", str(Path.home()), "Cookie 文件 (*.txt);;所有文件 (*.*)")
         if not source:
             return
         try:
-            install_cookie_file(Path(source))
+            installer = install_cookie_file if self.platform_combo.currentIndex() == 0 else install_bilibili_cookie_file
+            installer(Path(source))
             self.refresh()
         except (OSError, ValueError) as error:
             QMessageBox.critical(self, "Cookie 导入失败", str(error))
 
     def clear_cookie(self) -> None:
         try:
-            clear_cookie_file()
+            clearer = clear_cookie_file if self.platform_combo.currentIndex() == 0 else clear_bilibili_cookie_file
+            clearer()
             self.refresh()
         except OSError as error:
             QMessageBox.critical(self, "Cookie 清除失败", str(error))
@@ -729,8 +752,13 @@ class MainWindow(QMainWindow):
         source_layout.setContentsMargins(16, 16, 16, 16)
         source_layout.setSpacing(10)
         self.mode_combo = QComboBox()
-        self.mode_combo.addItems(["YouTube 下载", "本地 SRT 翻译"])
+        self.mode_combo.addItems(["YouTube 下载", "本地 SRT 翻译", "语音识别（ASR）"])
         self.mode_combo.currentIndexChanged.connect(self._update_mode)
+        self.asr_source_type = QComboBox()
+        self.asr_source_type.addItems(["YouTube 视频", "Bilibili 视频", "本地音频 / 视频"])
+        self.asr_source_type.setVisible(False)
+        self.asr_source_type.currentIndexChanged.connect(self._update_asr_source)
+        source_layout.addWidget(self.asr_source_type)
 
         url_row = QHBoxLayout()
         url_row.addWidget(QLabel("URL / SRT"))
@@ -745,6 +773,13 @@ class MainWindow(QMainWindow):
         url_row.addWidget(self.paste_button)
         url_row.addWidget(self.browse_button)
         source_layout.addLayout(url_row)
+        self.asr_preview_combo = QComboBox()
+        self.asr_preview_combo.addItem("完整识别", 0)
+        self.asr_preview_combo.addItem("预览 30 秒", 30)
+        self.asr_preview_combo.addItem("预览 60 秒", 60)
+        self.asr_preview_combo.addItem("自定义预览（使用 CLI）", -1)
+        self.asr_preview_combo.setVisible(False)
+        source_layout.addWidget(self.asr_preview_combo)
         source_section_layout.addWidget(source_group)
         root.addWidget(source_section)
 
@@ -779,6 +814,17 @@ class MainWindow(QMainWindow):
         self.translate_check.setChecked(True)
         self.translate_check.toggled.connect(self._update_translation_options)
         options_layout.addRow(self.translate_check)
+        self.asr_concurrency_spin = QSpinBox()
+        self.asr_concurrency_spin.setRange(1, 16)
+        self.asr_concurrency_spin.setValue(3)
+        self.asr_concurrency_spin.setVisible(False)
+        options_layout.addRow("ASR 并发请求", self.asr_concurrency_spin)
+        self.asr_duration_label = QLabel("任务开始后读取媒体时长")
+        self.asr_cost_label = QLabel("按 DeepSeek ASR 账单估算；不折算为 Token")
+        self.asr_duration_label.setVisible(False)
+        self.asr_cost_label.setVisible(False)
+        options_layout.addRow("预计上传时长", self.asr_duration_label)
+        options_layout.addRow("预计 ASR 费用", self.asr_cost_label)
         self.batch_spin = QSpinBox()
         self.batch_spin.setRange(1, 1000)
         self.batch_spin.setValue(30)
@@ -883,9 +929,10 @@ class MainWindow(QMainWindow):
         layout.addSpacing(18)
         youtube = QPushButton("▶  YouTube 字幕下载")
         local = QPushButton("▣  本地 SRT 翻译")
+        asr = QPushButton("◉  语音识别（ASR）")
         api = QPushButton("⚙  API 设置")
         appearance = QPushButton("✦  个性化设置")
-        for button in (youtube, local, api, appearance):
+        for button in (youtube, local, asr, api, appearance):
             button.setObjectName("navButton")
             button.setCheckable(True)
             layout.addWidget(button)
@@ -896,12 +943,14 @@ class MainWindow(QMainWindow):
         youtube.setChecked(True)
         youtube.clicked.connect(lambda: self.mode_combo.setCurrentIndex(0))
         local.clicked.connect(lambda: self.mode_combo.setCurrentIndex(1))
+        asr.clicked.connect(lambda: self.mode_combo.setCurrentIndex(2))
         api.clicked.connect(self.open_settings)
         cookies.clicked.connect(self.open_cookie_manager)
         appearance.clicked.connect(self.open_personalization)
         self.nav_youtube = youtube
         self.nav_local = local
-        self.nav_buttons = (youtube, local, api, cookies, appearance)
+        self.nav_asr = asr
+        self.nav_buttons = (youtube, local, asr, api, cookies, appearance)
         layout.addStretch()
         tip = QLabel("背景、主题和任务设置\n都保存在本机")
         tip.setObjectName("sidebarTip")
@@ -957,16 +1006,32 @@ class MainWindow(QMainWindow):
 
     def _update_mode(self, index: int) -> None:
         local = index == 1
-        self.nav_youtube.setChecked(not local)
+        asr = index == 2
+        self.nav_youtube.setChecked(index == 0)
         self.nav_local.setChecked(local)
-        self.browse_button.setVisible(local)
-        self.paste_button.setVisible(not local)
+        self.nav_asr.setChecked(asr)
+        self.browse_button.setVisible(local or (asr and self.asr_source_type.currentIndex() == 2))
+        self.paste_button.setVisible(not local and not asr)
+        self.asr_source_type.setVisible(asr)
+        self.asr_preview_combo.setVisible(asr)
+        self.asr_concurrency_spin.setVisible(asr)
+        self.asr_duration_label.setVisible(asr)
+        self.asr_cost_label.setVisible(asr)
         self.translate_check.setChecked(True if local else self.translate_check.isChecked())
         self.translate_check.setEnabled(not local)
         if local:
             self.source_edit.setPlaceholderText("选择已有 SRT 文件")
+        elif asr:
+            self.source_edit.setPlaceholderText("输入 YouTube / Bilibili URL，或选择本地媒体文件")
         else:
             self.source_edit.setPlaceholderText("输入 YouTube URL")
+
+    def _update_asr_source(self, index: int) -> None:
+        if self.mode_combo.currentIndex() == 2:
+            local = index == 2
+            self.browse_button.setVisible(local)
+            self.paste_button.setVisible(False)
+            self.source_edit.setPlaceholderText("选择本地音频或视频文件" if local else "输入视频 URL")
 
     def _update_translation_options(self, enabled: bool) -> None:
         self.batch_spin.setEnabled(enabled)
@@ -974,7 +1039,10 @@ class MainWindow(QMainWindow):
         self.preview_spin.setEnabled(enabled and self.preview_check.isChecked())
 
     def choose_srt(self) -> None:
-        path, _ = QFileDialog.getOpenFileName(self, "选择 SRT 文件", str(PROJECT_DIR), "字幕文件 (*.srt)")
+        if self.mode_combo.currentIndex() == 2:
+            path, _ = QFileDialog.getOpenFileName(self, "选择音频或视频文件", str(PROJECT_DIR), "媒体文件 (*.wav *.ogg *.opus *.mp3 *.m4a *.mp4 *.mkv *.webm);;所有文件 (*.*)")
+        else:
+            path, _ = QFileDialog.getOpenFileName(self, "选择 SRT 文件", str(PROJECT_DIR), "字幕文件 (*.srt)")
         if path:
             self.source_edit.setText(path)
 
@@ -1021,7 +1089,23 @@ class MainWindow(QMainWindow):
         source = self.source_edit.text().strip()
         source_language = self._language_code(self.source_lang)
         target_language = self._language_code(self.target_lang)
-        if self.mode_combo.currentIndex() == 1:
+        if self.mode_combo.currentIndex() == 2:
+            local = self.asr_source_type.currentIndex() == 2
+            arguments = [str(CLI_PATH), "--asr", "--output-dir", str(self.output_directory), "--asr-concurrency", str(self.asr_concurrency_spin.value())]
+            if local:
+                arguments.extend(["--input-file", source])
+            else:
+                arguments.insert(1, source)
+                if self.asr_source_type.currentIndex() == 1:
+                    bilibili = bilibili_cookie_path()
+                    if bilibili.exists():
+                        arguments.extend(["--bilibili-cookies", str(bilibili)])
+            preview = self.asr_preview_combo.currentData()
+            if isinstance(preview, int) and preview > 0:
+                arguments.extend(["--asr-preview", str(preview)])
+            if self.translate_check.isChecked():
+                arguments.extend(["--translate", "--target-lang", target_language])
+        elif self.mode_combo.currentIndex() == 1:
             arguments = [str(CLI_PATH), "--translate-only", source, "--target-lang", target_language, "--batch-size", str(self.batch_spin.value()), "--output-dir", str(self.output_directory)]
         else:
             arguments = [str(CLI_PATH), source, "--lang", source_language, "--output-dir", str(self.output_directory)]
@@ -1030,7 +1114,7 @@ class MainWindow(QMainWindow):
                 arguments.extend(["--cookies", str(cookies)])
             if self.translate_check.isChecked():
                 arguments.extend(["--translate", "--target-lang", target_language, "--batch-size", str(self.batch_spin.value())])
-        if self.preview_check.isChecked() and self.translate_check.isChecked():
+        if self.mode_combo.currentIndex() != 2 and self.preview_check.isChecked() and self.translate_check.isChecked():
             arguments.extend(["--preview", str(self.preview_spin.value())])
         return arguments
 
@@ -1050,7 +1134,7 @@ class MainWindow(QMainWindow):
         if not source:
             QMessageBox.warning(self, "缺少输入", "请输入 YouTube URL 或选择 SRT 文件。")
             return
-        if self.mode_combo.currentIndex() == 1 and not Path(source).is_file():
+        if self.mode_combo.currentIndex() in (1, 2) and not Path(source).is_file() and (self.mode_combo.currentIndex() == 1 or self.asr_source_type.currentIndex() == 2):
             QMessageBox.warning(self, "文件不存在", "请选择有效的 SRT 文件。")
             return
         if self.mode_combo.currentIndex() == 0 and not self.source_lang.currentText().strip():
@@ -1147,11 +1231,57 @@ class MainWindow(QMainWindow):
         self._decode_process_bytes(b"", "stdout", final=True)
         self._decode_process_bytes(b"", "stderr", final=True)
 
+    def _consume_progress_event(self, event: dict[str, object]) -> None:
+        phase = str(event.get("phase"))
+        status = str(event.get("status", "running"))
+        labels = {
+            "info": "正在获取视频信息",
+            "download": "正在下载字幕",
+            "translation": "正在翻译字幕",
+            "asr": "正在识别音频",
+            "output": "正在合成并保存字幕",
+            "complete": "完成",
+            "failed": "已停止 / 失败",
+            "cancelled": "已取消",
+        }
+        self.progress_label.setText(labels.get(phase, phase))
+        if phase in {"info", "download", "output"} and "percent" not in event:
+            self.progress.setRange(0, 0)
+        elif phase == "asr":
+            total = int(event.get("total", 0) or 0)
+            done = int(event.get("done", 0) or 0)
+            if total > 0:
+                self.progress.setRange(0, total)
+                self.progress.setValue(min(done, total))
+                self.progress_label.setText(f"ASR {done}/{total}")
+                self.done_label.setText(f"已完成片段：{done}/{total}")
+        elif phase == "translation":
+            total = int(event.get("total", 0) or 0)
+            done = int(event.get("done", 0) or 0)
+            if total > 0:
+                self.progress.setRange(0, total)
+                self.progress.setValue(min(done, total))
+                self.done_label.setText(f"已翻译：{done}/{total}")
+            for key, widget, label in (("input_tokens", self.input_label, "输入 Token"), ("output_tokens", self.output_token_label, "输出 Token"), ("total_tokens", self.total_token_label, "累计 Token")):
+                if key in event:
+                    widget.setText(f"{label}：{int(event[key])}")
+        elif "percent" in event:
+            percent = max(0, min(100, float(event["percent"])))
+            self.progress.setRange(0, 100)
+            self.progress.setValue(int(percent))
+        if phase == "complete" and status == "success":
+            self.progress.setRange(0, 100)
+            self.progress.setValue(100)
+
     def consume_output(self, text: str) -> None:
         for line in text.splitlines():
             if not line:
                 continue
             self.append_log(line)
+            event = parse_progress_event(line)
+            if event:
+                self._consume_progress_event(event)
+                continue
             progress = parse_progress_line(line)
             if progress:
                 total = int(progress["total"])
@@ -1163,6 +1293,18 @@ class MainWindow(QMainWindow):
                 self.input_label.setText(f"输入 Token：{progress['input']}")
                 self.output_token_label.setText(f"输出 Token：{progress['output']}")
                 self.total_token_label.setText(f"累计 Token：{progress['total_tokens']}")
+            asr_progress = parse_asr_progress_line(line)
+            if asr_progress:
+                total = int(asr_progress["total"])
+                done = int(asr_progress["done"])
+                self.progress.setRange(0, total)
+                self.progress.setValue(done)
+                self.progress_label.setText(f"ASR {done}/{total}")
+                self.done_label.setText(f"已完成片段：{done}/{total}")
+                self.input_label.setText(f"上传音频：{asr_progress['uploaded_duration_ms'] / 1000:.1f} 秒")
+                self.asr_duration_label.setText(f"已提交 {asr_progress['uploaded_duration_ms'] / 1000:.1f} 秒音频")
+                self.output_token_label.setText("ASR 费用：按 DeepSeek 账单")
+                self.total_token_label.setText("翻译 Token：与 ASR 分开统计")
 
     def _authentication_intercepted(self) -> bool:
         message = self.log.toPlainText().lower()

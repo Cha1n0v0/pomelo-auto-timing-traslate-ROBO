@@ -21,11 +21,23 @@ translation_cache_backup/
 *.log
 *.bak
 *.tmp
+.asr-test-tmp/
 
 # Local media and private assets
 *.mp4
+*.m4a
+*.wav
 *.mkv
 *.webm
+*.mov
+*.avi
+*.flac
+*.aac
+*.ogg
+*.zip
+*.7z
+*.rar
+*.exe
 private/
 backgrounds/
 proxy*.json

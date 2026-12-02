@@ -20,6 +20,11 @@ def _configure_utf8_stdio() -> None:
     for stream in (sys.stdout, sys.stderr):
         if stream is not None and hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8", errors="replace", write_through=True)
+    print(
+        f"DIAG worker_started runtime={'packaged' if getattr(sys, 'frozen', False) else 'source'} "
+        f"executable={sys.executable} cwd={Path.cwd()} "
+        f"meipass={getattr(sys, '_MEIPASS', '') or 'none'}"
+    )
 
 
 def _load_cli():

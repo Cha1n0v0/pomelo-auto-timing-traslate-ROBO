@@ -16,6 +16,9 @@ from typing import Any
 
 from translator import PermanentTranslationError, TranslationError, TranslationStats, translate_srt
 from app_paths import default_output_dir, is_frozen, user_data_dir
+from asr import AsrError, AsrPermanentError, DeepSeekAsrClient
+from asr_pipeline import AsrJob, AsrPipeline, AsrPipelineError
+from api_config import diagnostics, load_api_config
 
 
 DEFAULT_LANGUAGES = ["zh-Hans", "zh-CN", "zh"]
@@ -44,6 +47,14 @@ def parse_arguments() -> argparse.Namespace:
     parser.add_argument("--translate-only", metavar="SRT_FILE", help="翻译已有 SRT 文件，不重新下载字幕")
     parser.add_argument("--preview", type=int, metavar="N", help="仅翻译前 N 条字幕")
     parser.add_argument("--output-dir", help="字幕输出目录（默认：项目 subtitles 文件夹）")
+    parser.add_argument("--asr", action="store_true", help="使用 DeepSeek 官方 ASR 识别音视频并输出 SRT")
+    parser.add_argument("--input-file", help="ASR 本地音频或视频文件；不提供时使用位置参数 URL")
+    parser.add_argument("--asr-preview", type=int, choices=[30, 60], help="ASR 预览时长（30 或 60 秒）")
+    parser.add_argument("--asr-preview-seconds", type=int, help="ASR 自定义预览时长（秒）")
+    parser.add_argument("--asr-concurrency", type=int, default=3, help="ASR 并发请求数（默认：3）")
+    parser.add_argument("--keep-asr-temp", action="store_true", help="保留 ASR 临时工作目录")
+    parser.add_argument("--bilibili-cookies", help="Bilibili 专用 Netscape Cookie 文件，不会用于 YouTube")
+    parser.add_argument("--proxy", help="网络代理，仅用于当前媒体和 ASR 下载流程")
     return parser.parse_args()
 
 
@@ -219,12 +230,27 @@ def download_track(track: dict[str, Any]) -> str | None:
 
 def show_translation_progress(done: int, total: int, batch: int, stats: TranslationStats) -> None:
     percent = done / total * 100 if total else 100
+    emit_progress_event(
+        "translation",
+        status="running",
+        done=done,
+        total=total,
+        percent=percent,
+        batch=batch,
+        input_tokens=stats.input_tokens,
+        output_tokens=stats.output_tokens,
+        total_tokens=stats.total_tokens,
+    )
     batch_label = str(batch) if batch else "缓存"
     print(
         f"翻译进度：总计 {total} 条 | 批次 {batch_label} | 已完成 {done} 条 | "
         f"{percent:.1f}% | 输入 Token {stats.input_tokens} | "
         f"输出 Token {stats.output_tokens} | 总 Token {stats.total_tokens}"
     )
+
+
+def emit_progress_event(phase: str, **values: object) -> None:
+    print("PROGRESS_EVENT " + json.dumps({"phase": phase, **values}, ensure_ascii=False), flush=True)
 
 
 def translated_output_path(source_path: Path, source_language: str, target_language: str, preview: int | None) -> Path:
@@ -257,7 +283,9 @@ def translate_file(source_path: Path, target_language: str, batch_size: int, pre
         if output_directory is not None:
             output_directory.mkdir(parents=True, exist_ok=True)
             output_path = output_directory / output_path.name
+        emit_progress_event("output", status="running")
         output_path.write_text(translated, encoding="utf-8")
+        emit_progress_event("complete", status="success", percent=100)
         print(f"双语字幕已保存：{output_path}")
         return 0
     except PermanentTranslationError as error:
@@ -268,8 +296,50 @@ def translate_file(source_path: Path, target_language: str, batch_size: int, pre
         return 1
 
 
+def show_asr_progress(item: dict[str, object]) -> None:
+    if item.get("phase") == "translation":
+        emit_progress_event("translation", **{key: value for key, value in item.items() if key != "phase"})
+        return
+    emit_progress_event("asr", status="running", **item)
+    print(f"ASR 杩涘害锛氬凡瀹屾垚 {item['done']}/{item['total']} 涓墖娈礬s+| 涓婁紶闊抽 {item['uploaded_duration_ms']} ms")
+
+
 def main() -> int:
     arguments = parse_arguments()
+    config = load_api_config(TRANSLATION_PROJECT_DIR)
+    print(diagnostics(config, network_mode="custom-proxy" if arguments.proxy else "default"))
+    if arguments.asr:
+        source: Path | str | None = Path(arguments.input_file) if arguments.input_file else arguments.url
+        if source is None:
+            print("错误：ASR 请提供 URL，或使用 --input-file 指定本地音频/视频文件。")
+            return 2
+        if isinstance(source, Path) and not source.is_file():
+            print(f"错误：找不到本地媒体文件：{source}")
+            return 2
+        preview = arguments.asr_preview_seconds if arguments.asr_preview_seconds is not None else arguments.asr_preview
+        if preview is not None and preview <= 0:
+            print("错误：ASR 预览时长必须大于 0。")
+            return 2
+        output_directory = Path(arguments.output_dir) if arguments.output_dir else OUTPUT_DIRECTORY
+        youtube_cookie = Path(arguments.cookies) if arguments.cookies else None
+        bilibili_cookie = Path(arguments.bilibili_cookies) if arguments.bilibili_cookies else None
+        for cookie in (youtube_cookie, bilibili_cookie):
+            if cookie is not None and not cookie.is_file():
+                print(f"错误：指定的 Cookie 文件不存在：{cookie}")
+                return 1
+        try:
+            print("提示：ASR 音频片段将上传至 DeepSeek；ASR 音频时长与文本翻译 Token 分开统计。")
+            pipeline = AsrPipeline(DeepSeekAsrClient())
+            result = pipeline.run(AsrJob(source=source, output_dir=output_directory, target_language=arguments.target_lang, translate=arguments.translate, preview_seconds=preview, concurrency=arguments.asr_concurrency, keep_temp=arguments.keep_asr_temp, youtube_cookie=youtube_cookie, bilibili_cookie=bilibili_cookie, proxy=arguments.proxy), progress=show_asr_progress)
+            emit_progress_event("complete", status="success", percent=100)
+            print(f"原文 ASR 字幕已保存：{result.original_srt}")
+            if result.translated_srt:
+                print(f"双语字幕已保存：{result.translated_srt}")
+            print(f"ASR 片段：{result.completed_segments}/{result.total_segments}；翻译 Token：{result.translation_stats.total_tokens}")
+            return 0
+        except (AsrPermanentError, AsrError, AsrPipelineError, OSError, ValueError) as error:
+            print(f"ASR 失败：{error}")
+            return 1
     if arguments.translate_only:
         output_directory = Path(arguments.output_dir) if arguments.output_dir else None
         return translate_file(Path(arguments.translate_only), arguments.target_lang, arguments.batch_size, arguments.preview, output_directory)
@@ -289,6 +359,7 @@ def main() -> int:
     if cookie_file and not Path(cookie_file).is_file():
         print("错误：指定的 Cookie 文件不存在，请检查 --cookies 路径。")
         return 1
+    emit_progress_event("info", status="running")
     info = get_video_info(yt_dlp, arguments.url, cookie_file)
     if info is None:
         return 1
@@ -301,6 +372,7 @@ def main() -> int:
         return 1
 
     language, track, is_automatic = selected
+    emit_progress_event("download", status="running")
     content = download_track(track)
     if content is None:
         return 1
@@ -321,6 +393,7 @@ def main() -> int:
     title = sanitize_filename(str(info.get("title", "youtube-video")))
     output_path = output_directory / f"{title}_{video_id}_{language}.srt"
     output_path.write_text(srt_content + "\n", encoding="utf-8")
+    emit_progress_event("download", status="success", percent=100)
     subtitle_type = "自动生成" if is_automatic else "人工"
     print(f"已下载{subtitle_type}字幕（{language}）：{output_path}")
     if arguments.translate:
@@ -334,7 +407,9 @@ def main() -> int:
                 progress=show_translation_progress,
             )
             translated_path = translated_output_path(output_path, language, arguments.target_lang, arguments.preview)
+            emit_progress_event("output", status="running")
             translated_path.write_text(translated, encoding="utf-8")
+            emit_progress_event("complete", status="success", percent=100)
             print(f"双语字幕已保存：{translated_path}")
         except PermanentTranslationError as error:
             print(f"翻译停止：{error}；原始字幕仍保留：{output_path}")

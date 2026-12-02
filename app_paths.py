@@ -60,6 +60,11 @@ def cookie_path() -> Path:
     return user_data_dir() / "cookies.txt"
 
 
+def bilibili_cookie_path() -> Path:
+    """Bilibili Cookie storage is separate from the YouTube Cookie file."""
+    return user_data_dir() / "bilibili-cookies.txt"
+
+
 def env_path() -> Path:
     return user_data_dir() / ".env" if is_frozen() else PROJECT_DIR / ".env"
 

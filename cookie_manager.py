@@ -7,7 +7,7 @@ import shutil
 import tempfile
 from pathlib import Path
 
-from app_paths import cookie_path, user_data_dir
+from app_paths import bilibili_cookie_path, cookie_path, user_data_dir
 
 MAX_COOKIE_FILE_BYTES = 10 * 1024 * 1024
 
@@ -38,11 +38,10 @@ def validate_netscape_cookie_file(source: Path) -> tuple[bool, str]:
     return True, ""
 
 
-def install_cookie_file(source: Path) -> Path:
+def _install_cookie_file(source: Path, target: Path) -> Path:
     valid, reason = validate_netscape_cookie_file(source)
     if not valid:
         raise ValueError(reason)
-    target = cookie_path()
     target.parent.mkdir(parents=True, exist_ok=True)
     fd, temporary_name = tempfile.mkstemp(prefix="cookies-", suffix=".tmp", dir=target.parent)
     os.close(fd)
@@ -55,12 +54,28 @@ def install_cookie_file(source: Path) -> Path:
     return target
 
 
+def install_cookie_file(source: Path) -> Path:
+    return _install_cookie_file(source, cookie_path())
+
+
+def install_bilibili_cookie_file(source: Path) -> Path:
+    return _install_cookie_file(source, bilibili_cookie_path())
+
+
 def clear_cookie_file() -> None:
     cookie_path().unlink(missing_ok=True)
 
 
+def clear_bilibili_cookie_file() -> None:
+    bilibili_cookie_path().unlink(missing_ok=True)
+
+
 def has_cookie_file() -> bool:
     return cookie_path().is_file()
+
+
+def has_bilibili_cookie_file() -> bool:
+    return bilibili_cookie_path().is_file()
 
 
 def cookie_storage_description() -> str:

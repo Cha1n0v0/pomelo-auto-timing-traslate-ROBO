@@ -10,7 +10,7 @@ from PySide6.QtCore import QSettings
 from PySide6.QtWidgets import QApplication, QLabel, QFrame
 from PySide6.QtGui import QColor, QImage
 
-from gui import BackgroundWidget, DEFAULT_APPEARANCE, MainWindow, appearance_settings, load_appearance, parse_progress_line, save_appearance
+from gui import BackgroundWidget, DEFAULT_APPEARANCE, MainWindow, appearance_settings, load_appearance, parse_progress_event, parse_progress_line, save_appearance
 
 
 class GuiTests(unittest.TestCase):
@@ -23,6 +23,26 @@ class GuiTests(unittest.TestCase):
         self.assertEqual(result["total"], 30)
         self.assertEqual(result["done"], 10)
         self.assertEqual(result["total_tokens"], 38)
+
+    def test_canonical_translation_progress_and_structured_events(self):
+        line = "翻译进度：总计 30 条 | 批次 1 | 已完成 10 条 | 33.3% | 输入 Token 20 | 输出 Token 18 | 总计 Token 38"
+        result = parse_progress_line(line)
+        self.assertEqual(result["done"], 10)
+        event = parse_progress_event('PROGRESS_EVENT {"phase":"translation","done":10,"total":30,"percent":33.3,"total_tokens":38}')
+        self.assertEqual(event["phase"], "translation")
+
+    def test_translation_events_update_progress_for_all_task_stages(self):
+        window = MainWindow()
+        window.consume_output('PROGRESS_EVENT {"phase":"download","status":"running"}')
+        self.assertEqual(window.progress.minimum(), 0)
+        self.assertEqual(window.progress.maximum(), 0)
+        window.consume_output('PROGRESS_EVENT {"phase":"translation","done":15,"total":30,"percent":50,"input_tokens":10,"output_tokens":8,"total_tokens":18}')
+        self.assertEqual(window.progress.value(), 15)
+        self.assertEqual(window.progress.maximum(), 30)
+        window.consume_output('PROGRESS_EVENT {"phase":"output","status":"running"}')
+        window.consume_output('PROGRESS_EVENT {"phase":"complete","status":"success","percent":100}')
+        self.assertEqual(window.progress.value(), 100)
+        window.close()
 
     def test_window_controls_and_argument_generation(self):
         window = MainWindow()

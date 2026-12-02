@@ -11,10 +11,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
-from dotenv import load_dotenv
 from openai import OpenAI
 
-from app_paths import env_path
+from api_config import load_api_config
 
 
 class TranslationError(RuntimeError):
@@ -23,6 +22,15 @@ class TranslationError(RuntimeError):
 
 class PermanentTranslationError(TranslationError):
     """API Key、余额或权限等无法通过重试解决的错误。"""
+
+
+class BatchTranslationError(TranslationError):
+    """一批请求无法完整恢复，但可能包含可安全保存的部分结果。"""
+
+    def __init__(self, message: str, partial: dict[int, str] | None = None, kind: str = "unknown") -> None:
+        super().__init__(message)
+        self.partial = partial or {}
+        self.kind = kind
 
 
 @dataclass(frozen=True)
@@ -45,11 +53,10 @@ class TranslationStats:
 
 def load_translation_config(project_dir: Path) -> dict[str, str]:
     """从项目 .env 读取配置，不打印密钥。"""
-    configured_env = project_dir / ".env"
-    load_dotenv(configured_env if configured_env.exists() else env_path())
-    api_key = os.getenv("DEEPSEEK_API_KEY")
-    base_url = os.getenv("DEEPSEEK_BASE_URL")
-    model = os.getenv("DEEPSEEK_MODEL")
+    config = load_api_config(project_dir)
+    api_key = config.api_key
+    base_url = config.base_url
+    model = config.model
     if not api_key:
         raise PermanentTranslationError("未找到 DEEPSEEK_API_KEY，请检查项目目录下的 .env 文件。")
     if not base_url or not model:
@@ -125,6 +132,37 @@ def parse_translation_json(content: str, requested_ids: set[int]) -> dict[int, s
     return result
 
 
+def _parse_partial_translation_json(content: str, requested_ids: set[int]) -> tuple[dict[int, str], str | None]:
+    """Extract valid requested items while reporting whether the response is incomplete."""
+    fenced = re.fullmatch(r"\s*```(?:json)?\s*(.*?)\s*```\s*", content, re.DOTALL | re.IGNORECASE)
+    if fenced:
+        content = fenced.group(1)
+    try:
+        payload = json.loads(content)
+    except json.JSONDecodeError:
+        return {}, "json"
+    items = payload.get("translations") if isinstance(payload, dict) else None
+    if not isinstance(items, list):
+        return {}, "format"
+    result: dict[int, str] = {}
+    invalid: set[int] = set()
+    for item in items:
+        if not isinstance(item, dict) or not isinstance(item.get("id"), int):
+            continue
+        item_id = item["id"]
+        if item_id not in requested_ids:
+            continue
+        translation = item.get("translation")
+        if not isinstance(translation, str) or not translation.strip() or item_id in result:
+            invalid.add(item_id)
+            result.pop(item_id, None)
+            continue
+        result[item_id] = translation.strip()
+    if invalid:
+        return result, "invalid"
+    return result, None if set(result) == requested_ids else "incomplete"
+
+
 def _is_permanent_error(error: Exception) -> bool:
     status = getattr(error, "status_code", None)
     return status in {401, 402, 403}
@@ -143,27 +181,85 @@ def _call_batch(client: Any, model: str, batch: list[SubtitleEntry], target_lang
         {"role": "user", "content": "前文仅用于理解，不要重复翻译；请翻译 subtitles，并严格返回 {\"translations\":[{\"id\":整数,\"translation\":字符串}]}：\n" + json.dumps(user_payload, ensure_ascii=False)},
     ]
     last_error: Exception | None = None
+    partial: dict[int, str] = {}
+    error_kind = "unknown"
     for attempt in range(max_retries):
         try:
             response = client.chat.completions.create(model=model, messages=messages, response_format={"type": "json_object"}, stream=False)
             usage = getattr(response, "usage", None)
             stats.input_tokens += int(getattr(usage, "prompt_tokens", 0) or 0)
             stats.output_tokens += int(getattr(usage, "completion_tokens", 0) or 0)
-            return parse_translation_json(_response_content(response), {entry.number for entry in batch})
+            requested_ids = {entry.number for entry in batch}
+            content = _response_content(response)
+            response_items, response_error = _parse_partial_translation_json(content, requested_ids)
+            partial.update(response_items)
+            finish_reason = getattr(response.choices[0], "finish_reason", None)
+            if finish_reason == "length":
+                response_error = "truncated"
+            if response_error is None and set(partial) == requested_ids:
+                return partial
+            error_kind = response_error or "incomplete"
+            missing = sorted(requested_ids - set(partial))
+            last_error = TranslationError(f"batch response incomplete; missing {missing}")
+            if attempt + 1 < max_retries and missing:
+                retry_entries = [entry for entry in batch if entry.number in missing]
+                retry_payload = {
+                    "target_language": target_lang,
+                    "context_only": context_text,
+                    "subtitles": [{"id": entry.number, "text": entry.text} for entry in retry_entries],
+                }
+                messages[-1] = {
+                    "role": "user",
+                    "content": "鍓嶆枃浠呯敤浜庣悊瑙ｏ紝涓嶈閲嶅缈昏瘧锛涜鍙炕璇戜笅闈㈠皻鏈仮澶嶇殑 subtitles锛屽苟涓ユ牸杩斿洖 {\"translations\":[{\"id\":鏁存暟,\"translation\":瀛楃涓瞹]}锛歕n" + json.dumps(retry_payload, ensure_ascii=False),
+                }
         except PermanentTranslationError:
             raise
         except Exception as error:
+            status = getattr(error, "status_code", None)
+            if status is not None:
+                print(f"DIAG api_http_status={status}")
             if _is_permanent_error(error):
                 raise PermanentTranslationError("DeepSeek API Key 无效、余额不足或没有访问权限，请检查账户配置。") from error
             last_error = error
+            error_kind = "json" if isinstance(error, json.JSONDecodeError) else "request"
             if attempt + 1 < max_retries:
                 time.sleep(2 ** attempt)
-    raise TranslationError(f"翻译请求失败，已重试 {max_retries} 次：{last_error}") from last_error
+    missing = sorted({entry.number for entry in batch} - set(partial))
+    raise BatchTranslationError(
+        f"翻译请求未完整返回，缺失字幕 {missing}，已尝试 {max_retries} 次",
+        partial=partial,
+        kind=error_kind,
+    ) from last_error
 
 
-def _cache_key(content: str, target_lang: str, config: dict[str, str], batch_size: int) -> str:
+def _cache_key(content: str, target_lang: str, config: dict[str, str], batch_size: int | None = None) -> str:
+    # Batch size is a scheduling detail; it must not invalidate reusable translations.
+    payload = {"content": content, "target_lang": target_lang, "model": config["model"], "base_url": config["base_url"], "prompt_version": 1}
+    return hashlib.sha256(json.dumps(payload, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()
+
+
+def _legacy_cache_key(content: str, target_lang: str, config: dict[str, str], batch_size: int) -> str:
     payload = {"content": content, "target_lang": target_lang, "model": config["model"], "base_url": config["base_url"], "batch_size": batch_size, "prompt_version": 1}
     return hashlib.sha256(json.dumps(payload, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()
+
+
+def _save_cache(cache_path: Path, translations: dict[int, str], failed_ids: Iterable[int] = ()) -> None:
+    payload = {
+        "version": 2,
+        "translations": {str(key): value for key, value in sorted(translations.items())},
+        "failed_ids": sorted(set(failed_ids)),
+    }
+    temporary_path = cache_path.with_suffix(cache_path.suffix + ".tmp")
+    temporary_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(temporary_path, cache_path)
+
+
+def _next_batch_size(current_size: int) -> int:
+    """Use the bounded recovery ladder requested by the translator UI."""
+    for fallback in (30, 15, 5, 1):
+        if current_size > fallback:
+            return fallback
+    return 1
 
 
 def translate_srt(content: str, target_lang: str, batch_size: int, preview: int | None, project_dir: Path, progress: Callable[[int, int, int, TranslationStats], None] | None = None, client: Any | None = None) -> tuple[str, TranslationStats]:
@@ -177,27 +273,67 @@ def translate_srt(content: str, target_lang: str, batch_size: int, preview: int 
     config = load_translation_config(project_dir) if client is None else {"model": os.getenv("DEEPSEEK_MODEL", "test-model"), "base_url": os.getenv("DEEPSEEK_BASE_URL", "test")}
     cache_dir = project_dir / "translation_cache"
     cache_dir.mkdir(parents=True, exist_ok=True)
-    cache_path = cache_dir / f"{_cache_key(content, target_lang, config, batch_size)}.json"
+    cache_path = cache_dir / f"{_cache_key(content, target_lang, config)}.json"
     cache: dict[str, str] = {}
-    if cache_path.exists():
-        try:
-            cache = json.loads(cache_path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            cache = {}
+    cache_paths = [cache_path]
+    for legacy_batch_size in dict.fromkeys((batch_size, 30, 15, 5, 1)):
+        legacy_path = cache_dir / f"{_legacy_cache_key(content, target_lang, config, legacy_batch_size)}.json"
+        if legacy_path not in cache_paths:
+            cache_paths.append(legacy_path)
+    for candidate in cache_paths:
+        if candidate.exists():
+            try:
+                cache = json.loads(candidate.read_text(encoding="utf-8"))
+                break
+            except (OSError, json.JSONDecodeError):
+                continue
     if client is None:
         client = OpenAI(api_key=config["api_key"], base_url=config["base_url"], timeout=60, max_retries=0)
     stats = TranslationStats()
-    translations = {int(key): value for key, value in cache.get("translations", {}).items()}
+    entry_ids = {entry.number for entry in entries}
+    translations = {
+        int(key): value
+        for key, value in cache.get("translations", {}).items()
+        if int(key) in entry_ids and isinstance(value, str) and value.strip()
+    }
     pending = [entry for entry in entries if entry.number not in translations]
+    print(f"DIAG translation_cache_hits={len(translations)} pending={len(pending)} batch_size={batch_size}")
     total = len(entries)
-    for offset in range(0, len(pending), batch_size):
-        batch = pending[offset:offset + batch_size]
+    failed_ids: set[int] = set(cache.get("failed_ids", []))
+    queue = list(pending)
+    current_size = batch_size
+    started = time.monotonic()
+    batch_number = 0
+    while queue:
+        batch = queue[:current_size]
+        del queue[:len(batch)]
         context = [entry.text for entry in entries if entry.number < batch[0].number]
-        result = _call_batch(client, config["model"], batch, target_lang, context, stats)
+        batch_number += 1
+        try:
+            result = _call_batch(client, config["model"], batch, target_lang, context, stats)
+        except BatchTranslationError as error:
+            translations.update(error.partial)
+            _save_cache(cache_path, translations, [entry.number for entry in batch if entry.number not in translations])
+            unresolved = [entry for entry in batch if entry.number not in translations]
+            if current_size > 1:
+                next_size = _next_batch_size(current_size)
+                print(f"DIAG missing_repair={len(unresolved)} reason={error.kind} batch_shrink={current_size}->{next_size}")
+                queue = unresolved + queue
+                current_size = next_size
+                continue
+            failed_ids.update(entry.number for entry in unresolved)
+            _save_cache(cache_path, translations, failed_ids)
+            raise TranslationError(f"翻译未完成，失败字幕编号：{sorted(failed_ids)}；有效缓存已保存，可重试继续") from error
         translations.update(result)
-        cache_path.write_text(json.dumps({"version": 1, "translations": {str(k): v for k, v in translations.items()}}, ensure_ascii=False, indent=2), encoding="utf-8")
+        failed_ids.difference_update(result)
+        _save_cache(cache_path, translations, failed_ids)
+        elapsed = max(0.001, time.monotonic() - started)
+        completed = len(translations)
+        remaining = max(0, total - completed)
+        eta = elapsed * remaining / max(1, completed - len(cache.get("translations", {})))
+        print(f"DIAG batch={batch_number} estimated_batches={batch_number + (len(queue) + current_size - 1) // current_size} completed={completed}/{total} elapsed={elapsed:.1f}s eta={eta:.1f}s tokens={stats.total_tokens}")
         if progress:
-            progress(min(len(translations), total), total, offset // batch_size + 1, stats)
+            progress(min(completed, total), total, batch_number, stats)
     if set(translations) != {entry.number for entry in entries}:
         raise TranslationError("翻译结果不完整，缓存未被用于生成最终文件。")
     if progress and not pending:

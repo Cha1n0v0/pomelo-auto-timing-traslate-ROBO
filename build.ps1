@@ -5,9 +5,10 @@ $Python = if ($env:POMELO_PYTHON) { $env:POMELO_PYTHON } else { 'python' }
 $BuildRoot = Join-Path $ProjectRoot 'build'
 $DistRoot = Join-Path $ProjectRoot 'dist'
 $WorkRoot = Join-Path $BuildRoot 'work'
-$ReleaseRoot = Join-Path $DistRoot 'POMELO'
-$Version = '1.0.0'
-$ArchivePath = Join-Path $DistRoot "POMELO-v$Version-win64-portable.zip"
+$ReleaseRoot = Join-Path $DistRoot 'POMELO-v1.1.0-test'
+$Version = '1.1.0'
+$PreviousVersion = '1.0.0'
+$ArchivePath = Join-Path $DistRoot "POMELO-v$Version-win64-portable-test.zip"
 
 function Invoke-Checked([string]$File, [string[]]$Arguments) {
     & $File @Arguments
@@ -23,7 +24,7 @@ if (-not (Get-Command $Python -ErrorAction SilentlyContinue)) {
 
 $dependencyArgs = @('-c', 'import PyInstaller, PySide6, openai, dotenv, yt_dlp, yt_dlp_ejs; print(1)')
 Invoke-Checked $Python $dependencyArgs
-$syntaxArgs = @('-m', 'py_compile', 'app_paths.py', 'cookie_manager.py', 'worker.py', 'gui.py', 'youtube-subtitle-tool.py', 'translator.py', 'test_gui.py', 'test_translator.py')
+$syntaxArgs = @('-m', 'py_compile', 'app_paths.py', 'api_config.py', 'cookie_manager.py', 'worker.py', 'gui.py', 'youtube-subtitle-tool.py', 'translator.py', 'asr.py', 'asr_pipeline.py', 'test_gui.py', 'test_translator.py')
 Invoke-Checked $Python $syntaxArgs
 
 $oldQtPlatform = $env:QT_QPA_PLATFORM
@@ -40,10 +41,6 @@ if (Test-Path -LiteralPath $BuildRoot) {
     Remove-Item -LiteralPath $BuildRoot -Recurse -Force
 }
 if (Test-Path -LiteralPath $ReleaseRoot) {
-    $backupName = "POMELO-v$Version-backup-{0}" -f (Get-Date -Format 'yyyyMMdd-HHmmss')
-    $backupPath = Join-Path $DistRoot $backupName
-    Copy-Item -LiteralPath $ReleaseRoot -Destination $backupPath -Recurse -Force
-    Write-Host "Backed up previous release: $backupPath"
     Remove-Item -LiteralPath $ReleaseRoot -Recurse -Force
 }
 New-Item -ItemType Directory -Path $DistRoot -Force | Out-Null

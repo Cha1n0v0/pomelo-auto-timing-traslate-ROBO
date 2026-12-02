@@ -1,6 +1,6 @@
 # YouTube 字幕下载工具
 
-一个仅下载 YouTube 字幕、不下载视频的 Windows 命令行工具。字幕会转换为 SRT，并保存到当前项目目录的 `subtitles` 文件夹；可选用 DeepSeek 批量生成双语字幕。
+一个仅下载 YouTube 字幕、不下载视频的 Windows 命令行工具。字幕会转换为 SRT，并保存到当前项目目录的 `subtitles` 文件夹；可选用 DeepSeek 批量生成双语字幕。可以通过Deepseek api对未生成字幕的视频进行打轴
 
 ## 安装
 
@@ -12,7 +12,7 @@ python -m venv .venv
 python -m pip install -r requirements.txt
 ```
 
-## v1.0.0 Cookie 管理与安全说明
+## Cookie 管理与安全说明
 
 Cookie 管理入口位于左侧导航栏，支持导入、替换和清除 Netscape 格式 Cookie。Cookie 只保存到 `%LOCALAPPDATA%\\POMELO\\cookies.txt`，不会复制到 EXE 所在目录、日志、上传内容或发行包。
 
@@ -26,7 +26,7 @@ python -m pip install yt-dlp
 
 复制 `.env.example` 为 `.env`，填写已经测试过的 DeepSeek 配置：`DEEPSEEK_API_KEY`、`DEEPSEEK_BASE_URL`、`DEEPSEEK_MODEL`。
 
-本工具将 `ffmpeg` 作为环境检查项显示。如果只下载并转换字幕，通常不需要 FFmpeg；如后续字幕格式需要后处理，请从 FFmpeg 官网安装并将其加入 PATH。
+ `ffmpeg` 为环境检查项显示。如果只下载并转换字幕，通常不需要 FFmpeg；如后续字幕格式需要后处理，请从 FFmpeg 官网安装并将其加入 PATH。
 
 ## 使用
 
@@ -34,7 +34,7 @@ python -m pip install yt-dlp
 python youtube-subtitle-tool.py "https://www.youtube.com/watch?v=视频ID" --lang "zh-Hans,zh-CN,zh"
 ```
 
-## POMELO v1.0.0 Windows 发布版
+## POMELO
 
 开发环境启动 GUI：
 
@@ -139,12 +139,6 @@ GUI 的“个性化设置”支持导入 JPG、JPEG、PNG 和 WEBP 背景图片�
 ```powershell
 python youtube-subtitle-tool.py "https://www.youtube.com/watch?v=视频ID" --lang "zh-Hans,zh-CN,zh"
 ```
-
-## POMELO v1.0.0 正式发布
-
-POMELO v1.0.0 是 Windows x64 便携版，使用正式透明品牌图标，支持字幕下载、DeepSeek 自动翻译、GUI、自定义背景和 Cookie 管理。左侧导航保留 POMELO 品牌文字，并显示正式图标。
-
-当前版本仅支持 DeepSeek API。API Key 只从用户应用数据目录的配置读取，不会写入发行包；OpenAI、Kimi 及其他翻译服务商支持列入后续版本计划。
 
 ### 便携版构建与使用
 

@@ -20,6 +20,11 @@ def bundle_dir() -> Path:
     return Path(sys.executable).resolve().parent if is_frozen() else PROJECT_DIR
 
 
+def program_root_dir() -> Path:
+    """Return the user-facing program root, never PyInstaller's _internal dir."""
+    return bundle_dir()
+
+
 def resource_dir() -> Path:
     root = bundle_dir()
     internal = root / "_internal"
@@ -53,6 +58,33 @@ def user_data_dir() -> Path:
 
 def default_output_dir() -> Path:
     return user_data_dir() / "subtitles" if is_frozen() else PROJECT_DIR / "subtitles"
+
+
+def media_output_dir() -> Path:
+    """Default media-download destination beside the source or executable."""
+    return program_root_dir() / "downloads"
+
+
+def media_fallback_dir() -> Path:
+    """Per-user fallback when the program directory cannot be written."""
+    return Path.home() / "Downloads" / APP_NAME
+
+
+def ensure_media_output_dir(preferred: Path | None = None) -> Path:
+    """Create and return a writable media directory without touching existing files."""
+    candidates = [preferred or media_output_dir()]
+    fallback = media_fallback_dir()
+    if fallback not in candidates:
+        candidates.append(fallback)
+    last_error: OSError | None = None
+    for candidate in candidates:
+        try:
+            candidate.mkdir(parents=True, exist_ok=True)
+            if os.access(candidate, os.W_OK):
+                return candidate
+        except OSError as error:
+            last_error = error
+    raise OSError(f"无法创建可写的媒体保存目录：{last_error or candidates[-1]}")
 
 
 def cookie_path() -> Path:

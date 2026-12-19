@@ -1,4 +1,4 @@
-﻿# Combined onedir build: GUI and Worker share one isolated PyInstaller output.
+# Combined onedir build: GUI and Worker share one isolated PyInstaller output.
 from pathlib import Path
 
 from PyInstaller.utils.hooks import collect_data_files, collect_submodules
@@ -46,7 +46,7 @@ worker_analysis = Analysis(
     pathex=[str(ROOT)],
     binaries=[],
     datas=CLI_DATA + EJS_DATAS,
-    hiddenimports=["app_paths", "api_config", "translator", "asr", "asr_pipeline", "audio_extractor", "audio_segmenter", "yt_dlp"] + EJS_HIDDEN,
+    hiddenimports=["app_paths", "api_config", "translator", "asr", "asr_pipeline", "audio_extractor", "audio_segmenter", "media_downloader", "yt_dlp"] + EJS_HIDDEN,
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
@@ -75,8 +75,7 @@ COLLECT(
     worker_analysis.datas,
     gui_analysis.zipfiles,
     worker_analysis.zipfiles,
-    name="POMELO",
+    name="POMELO-v1.2.0-beta.1-rebuild",
     strip=False,
     upx=False,
 )
-

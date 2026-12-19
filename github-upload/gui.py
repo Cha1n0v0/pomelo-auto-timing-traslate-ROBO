@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import codecs
+import json
 import os
 import re
 import shutil
@@ -31,19 +32,24 @@ from PySide6.QtWidgets import (
     QFrame,
     QSlider,
     QSpinBox,
+    QStackedWidget,
     QVBoxLayout,
     QWidget,
 )
+from media_downloader import MediaDownloader
 
 from app_paths import (
     bilibili_cookie_path,
     bundle_dir,
     cookie_path,
     default_output_dir,
+    ensure_media_output_dir,
+    media_output_dir,
     env_path,
     icon_path,
     is_frozen,
     set_windows_app_user_model_id,
+    user_data_dir,
     worker_path,
 )
 from cookie_manager import clear_bilibili_cookie_file, clear_cookie_file, has_bilibili_cookie_file, has_cookie_file, install_bilibili_cookie_file, install_cookie_file
@@ -76,6 +82,14 @@ PROGRESS_PATTERN = re.compile(
 ASR_PROGRESS_PATTERN = re.compile(r"ASR 进度：已完成\s+(?P<done>\d+)/(?:\s*)?(?P<total>\d+) 个片段\s+\|\s+上传音频\s+(?P<duration>\d+) ms")
 
 
+PROGRESS_EVENT_PREFIX = "PROGRESS_EVENT "
+CANONICAL_PROGRESS_PATTERN = re.compile(
+    r"总计\s+(?P<total>\d+)\s+条.*?已完成\s+(?P<done>\d+)\s+条.*?"
+    r"(?P<percent>[\d.]+)%.*?输入 Token\s+(?P<input>\d+).*?"
+    r"输出 Token\s+(?P<output>\d+).*?总计 Token\s+(?P<total_tokens>\d+)"
+)
+
+
 def pomelo_icon() -> QIcon:
     return QIcon(str(icon_path("pomelo.ico")))
 
@@ -90,7 +104,7 @@ def set_window_icon(window: QWidget) -> None:
 
 
 def parse_progress_line(line: str) -> dict[str, int | float] | None:
-    match = PROGRESS_PATTERN.search(line)
+    match = CANONICAL_PROGRESS_PATTERN.search(line) or PROGRESS_PATTERN.search(line)
     if not match:
         return None
     values: dict[str, int | float] = {
@@ -102,6 +116,16 @@ def parse_progress_line(line: str) -> dict[str, int | float] | None:
         "total_tokens": int(match.group("total_tokens")),
     }
     return values
+
+
+def parse_progress_event(line: str) -> dict[str, object] | None:
+    if not line.startswith(PROGRESS_EVENT_PREFIX):
+        return None
+    try:
+        payload = json.loads(line[len(PROGRESS_EVENT_PREFIX):])
+    except json.JSONDecodeError:
+        return None
+    return payload if isinstance(payload, dict) and isinstance(payload.get("phase"), str) else None
 
 
 def parse_asr_progress_line(line: str) -> dict[str, int] | None:
@@ -194,6 +218,37 @@ def save_output_directory(path: str) -> None:
     settings = appearance_settings()
     settings.setValue("output_directory", path)
     settings.sync()
+
+
+def load_media_output_directory() -> Path:
+    settings = appearance_settings()
+    raw = str(settings.value("media_output_directory", "") or "").strip()
+    custom_value = settings.value("media_output_directory_custom", False)
+    custom = custom_value is True or str(custom_value).strip().lower() in {"1", "true", "yes"}
+    legacy_default = user_data_dir() / "downloads"
+    if raw and Path(raw) == legacy_default and not custom:
+        # This was the old automatic frozen-build default, not a user choice.
+        raw = ""
+        settings.remove("media_output_directory")
+        settings.sync()
+    preferred = Path(raw) if raw else None
+    return ensure_media_output_dir(preferred)
+
+
+def save_media_output_directory(path: str, *, custom: bool) -> None:
+    settings = appearance_settings()
+    if custom:
+        settings.setValue("media_output_directory", path)
+    else:
+        # Keep automatic defaults relocatable when the EXE/project moves.
+        settings.remove("media_output_directory")
+    settings.setValue("media_output_directory_custom", custom)
+    settings.sync()
+
+
+def media_output_directory_is_custom() -> bool:
+    value = appearance_settings().value("media_output_directory_custom", False)
+    return value is True or str(value).strip().lower() in {"1", "true", "yes"}
 
 
 def copy_background_to_app_data(source: str) -> str:
@@ -699,6 +754,8 @@ class MainWindow(QMainWindow):
         self.setWindowTitle("POMELO")
         self.resize(1000, 760)
         self.process: QProcess | None = None
+        self._media_info_only = False
+        self._media_info: dict[str, object] | None = None
         self._use_cookie_for_current_task = False
         self._auth_retry_attempted = False
         self._reset_output_decoders()
@@ -718,8 +775,14 @@ class MainWindow(QMainWindow):
         content.setObjectName("contentRoot")
         self.content_root = content
         outer.addWidget(content, 1)
-        root = QVBoxLayout(content)
-        root.setContentsMargins(6, 4, 6, 4)
+        content_layout = QVBoxLayout(content)
+        content_layout.setContentsMargins(6, 4, 6, 4)
+        self.page_stack = QStackedWidget()
+        content_layout.addWidget(self.page_stack)
+        self.legacy_page = QWidget()
+        self.page_stack.addWidget(self.legacy_page)
+        root = QVBoxLayout(self.legacy_page)
+        root.setContentsMargins(0, 0, 0, 0)
         source_section = QWidget()
         source_section_layout = QVBoxLayout(source_section)
         source_section_layout.setContentsMargins(0, 0, 0, 0)
@@ -733,7 +796,7 @@ class MainWindow(QMainWindow):
         source_layout.setContentsMargins(16, 16, 16, 16)
         source_layout.setSpacing(10)
         self.mode_combo = QComboBox()
-        self.mode_combo.addItems(["YouTube 下载", "本地 SRT 翻译", "语音识别（ASR）"])
+        self.mode_combo.addItems(["YouTube 下载", "本地 SRT 翻译", "语音识别（ASR）", "音视频下载"])
         self.mode_combo.currentIndexChanged.connect(self._update_mode)
         self.asr_source_type = QComboBox()
         self.asr_source_type.addItems(["YouTube 视频", "Bilibili 视频", "本地音频 / 视频"])
@@ -891,6 +954,128 @@ class MainWindow(QMainWindow):
         buttons.addWidget(self.start_button)
         buttons.addWidget(self.cancel_button)
         root.addLayout(buttons)
+        self._build_media_page()
+
+    def _build_media_page(self) -> None:
+        self.media_page = QWidget()
+        self.page_stack.addWidget(self.media_page)
+        page = QVBoxLayout(self.media_page)
+        page.setContentsMargins(0, 0, 0, 0)
+        page.setSpacing(12)
+
+        source_card = QFrame()
+        source_card.setObjectName("functionCard")
+        source_layout = QVBoxLayout(source_card)
+        title = QLabel("视频来源")
+        title.setObjectName("sectionTitle")
+        source_layout.addWidget(title)
+        url_row = QHBoxLayout()
+        url_row.addWidget(QLabel("视频链接"))
+        self.media_url_edit = QLineEdit()
+        self.media_url_edit.setPlaceholderText("粘贴 YouTube 或 Bilibili 视频链接")
+        self.media_paste_button = QPushButton("粘贴")
+        self.media_paste_button.clicked.connect(lambda: self.media_url_edit.setText(QApplication.clipboard().text().strip()))
+        self.media_info_button = QPushButton("获取视频信息")
+        self.media_info_button.clicked.connect(self._start_media_info)
+        url_row.addWidget(self.media_url_edit, 1)
+        url_row.addWidget(self.media_paste_button)
+        url_row.addWidget(self.media_info_button)
+        source_layout.addLayout(url_row)
+        self.media_info_label = QLabel("尚未获取视频信息")
+        self.media_info_label.setWordWrap(True)
+        self.media_info_label.setObjectName("sectionLabel")
+        source_layout.addWidget(self.media_info_label)
+        self.media_formats_label = QLabel("")
+        self.media_formats_label.setWordWrap(True)
+        self.media_formats_label.setObjectName("sectionLabel")
+        source_layout.addWidget(self.media_formats_label)
+        page.addWidget(source_card)
+
+        settings_card = QFrame()
+        settings_card.setObjectName("functionCard")
+        settings = QFormLayout(settings_card)
+        settings.setContentsMargins(16, 16, 16, 16)
+        self.media_type_combo = QComboBox()
+        self.media_type_combo.addItem("完整视频（视频 + 音频）", "video")
+        self.media_type_combo.addItem("仅音频", "audio")
+        self.media_type_combo.addItem("仅视频画面", "video_only")
+        self.media_type_combo.currentIndexChanged.connect(self._update_media_options)
+        self.media_quality_combo = QComboBox()
+        self.media_quality_combo.addItem("最佳可用画质", "best")
+        self.media_container_combo = QComboBox()
+        self.media_container_combo.addItems(["MP4", "MKV", "WebM"])
+        self.media_audio_combo = QComboBox()
+        for label, code in [("原始格式", "original"), ("MP3", "mp3"), ("M4A", "m4a"), ("WAV", "wav"), ("FLAC", "flac"), ("OPUS", "opus")]:
+            self.media_audio_combo.addItem(label, code)
+        settings.addRow("下载类型", self.media_type_combo)
+        self.media_quality_row = QLabel("视频清晰度")
+        self.media_container_row = QLabel("视频输出格式")
+        self.media_audio_row = QLabel("音频输出格式")
+        settings.addRow(self.media_quality_row, self.media_quality_combo)
+        settings.addRow(self.media_container_row, self.media_container_combo)
+        settings.addRow(self.media_audio_row, self.media_audio_combo)
+        page.addWidget(settings_card)
+
+        self.media_output_directory = load_media_output_directory()
+        output_row = QHBoxLayout()
+        media_output_title = QLabel("媒体输出目录")
+        if not media_output_directory_is_custom() and self.media_output_directory != media_output_dir():
+            media_output_title.setToolTip("程序根目录不可写，已回退到用户 Downloads\\POMELO")
+            media_output_title.setText("媒体输出目录（已回退）")
+        media_output_title.setObjectName("mediaOutputTitle")
+        output_row.addWidget(media_output_title)
+        self.media_output_label = QLineEdit(str(self.media_output_directory))
+        self.media_output_label.setObjectName("mediaOutputPath")
+        self.media_output_label.setReadOnly(True)
+        self.media_output_label.setToolTip(str(self.media_output_directory))
+        self.media_output_label.setCursorPosition(0)
+        output_row.addWidget(self.media_output_label, 1)
+        choose_media_output = QPushButton("选择目录")
+        choose_media_output.clicked.connect(self.choose_media_output_directory)
+        open_media_output = QPushButton("打开目录")
+        open_media_output.clicked.connect(self.open_media_output)
+        output_row.addWidget(choose_media_output)
+        output_row.addWidget(open_media_output)
+        copy_media_output = QPushButton("复制路径")
+        copy_media_output.clicked.connect(self.copy_media_output_path)
+        reset_media_output = QPushButton("恢复默认")
+        reset_media_output.clicked.connect(self.reset_media_output_directory)
+        output_row.addWidget(copy_media_output)
+        output_row.addWidget(reset_media_output)
+        page.addLayout(output_row)
+
+        progress_row = QHBoxLayout()
+        self.media_progress = QProgressBar()
+        self.media_progress.setRange(0, 100)
+        self.media_progress.setValue(0)
+        self.media_progress_label = QLabel("等待下载")
+        self.media_progress_label.setObjectName("sectionLabel")
+        progress_row.addWidget(self.media_progress, 1)
+        progress_row.addWidget(self.media_progress_label)
+        page.addLayout(progress_row)
+        stats = QHBoxLayout()
+        self.media_speed_label, speed_card = self._metric_card("下载速度", "—")
+        self.media_downloaded_label, downloaded_card = self._metric_card("已下载", "0 B")
+        self.media_total_label, total_card = self._metric_card("文件总大小", "未知")
+        self.media_eta_label, eta_card = self._metric_card("预计剩余时间", "未知")
+        for card in (speed_card, downloaded_card, total_card, eta_card):
+            stats.addWidget(card, 1)
+        page.addLayout(stats)
+        self.media_log = QPlainTextEdit()
+        self.media_log.setReadOnly(True)
+        self.media_log.setMaximumBlockCount(2000)
+        page.addWidget(self.media_log, 1)
+        buttons = QHBoxLayout()
+        self.media_start_button = QPushButton("开始下载")
+        self.media_cancel_button = QPushButton("取消下载")
+        self.media_cancel_button.setEnabled(False)
+        self.media_start_button.clicked.connect(self._start_media_download)
+        self.media_cancel_button.clicked.connect(self.cancel_task)
+        buttons.addStretch()
+        buttons.addWidget(self.media_start_button)
+        buttons.addWidget(self.media_cancel_button)
+        page.addLayout(buttons)
+        self._update_media_options(self.media_type_combo.currentIndex())
 
     def _build_sidebar(self, outer: QHBoxLayout) -> None:
         sidebar = QWidget()
@@ -911,9 +1096,10 @@ class MainWindow(QMainWindow):
         youtube = QPushButton("▶  YouTube 字幕下载")
         local = QPushButton("▣  本地 SRT 翻译")
         asr = QPushButton("◉  语音识别（ASR）")
+        media = QPushButton("⬇  音视频下载")
         api = QPushButton("⚙  API 设置")
         appearance = QPushButton("✦  个性化设置")
-        for button in (youtube, local, asr, api, appearance):
+        for button in (youtube, local, asr, media, api, appearance):
             button.setObjectName("navButton")
             button.setCheckable(True)
             layout.addWidget(button)
@@ -925,13 +1111,15 @@ class MainWindow(QMainWindow):
         youtube.clicked.connect(lambda: self.mode_combo.setCurrentIndex(0))
         local.clicked.connect(lambda: self.mode_combo.setCurrentIndex(1))
         asr.clicked.connect(lambda: self.mode_combo.setCurrentIndex(2))
+        media.clicked.connect(lambda: self.mode_combo.setCurrentIndex(3))
         api.clicked.connect(self.open_settings)
         cookies.clicked.connect(self.open_cookie_manager)
         appearance.clicked.connect(self.open_personalization)
         self.nav_youtube = youtube
         self.nav_local = local
         self.nav_asr = asr
-        self.nav_buttons = (youtube, local, asr, api, cookies, appearance)
+        self.nav_media = media
+        self.nav_buttons = (youtube, local, asr, media, api, cookies, appearance)
         layout.addStretch()
         tip = QLabel("背景、主题和任务设置\n都保存在本机")
         tip.setObjectName("sidebarTip")
@@ -970,6 +1158,7 @@ class MainWindow(QMainWindow):
             f"QWidget {{ font-size: 14px; }} QWidget#contentRoot {{ color: #FFFFFF; }}"
             f"QDialog {{ background: #F4FFF9; color: {text}; }} QWidget#contentRoot {{ background: transparent; }} QFrame#functionCard {{ background: rgba({panel}, {alpha}); border: 1px solid rgba(51,221,153,90); border-radius: 14px; }}"
             f"QLineEdit, QComboBox, QSpinBox, QPlainTextEdit {{ background: {field}; color: {text}; border: 1px solid rgba(51,221,153,90); border-radius: 8px; padding: 7px; }}"
+            "QLineEdit#mediaOutputPath { background: #FFFFFF; color: #183C30; selection-background-color: #33DD99; } QLabel#mediaOutputTitle { color: #F5F5F5; font-weight: 600; }"
             f"QPushButton {{ background: {button_color}; color: #183C30; border: 0; border-radius: 9px; padding: 9px 16px; }}"
             "QPushButton:hover { background: #29C587; } QPushButton:pressed { background: #22AA74; } QPushButton:disabled { background: #B8E8D3; color: #48685B; }"
             f"QPushButton#navButton {{ background: transparent; color: #D8F5E9; text-align: left; padding: 12px; border-radius: 9px; }}"
@@ -988,9 +1177,19 @@ class MainWindow(QMainWindow):
     def _update_mode(self, index: int) -> None:
         local = index == 1
         asr = index == 2
+        media = index == 3
         self.nav_youtube.setChecked(index == 0)
         self.nav_local.setChecked(local)
         self.nav_asr.setChecked(asr)
+        self.nav_media.setChecked(media)
+        self.page_stack.setCurrentWidget(self.media_page if media else self.legacy_page)
+        self.media_progress.setRange(0, 100)
+        self.media_progress.setValue(0)
+        self.media_progress_label.setText("等待下载")
+        self.media_speed_label.setText("—")
+        self.media_downloaded_label.setText("0 B")
+        self.media_total_label.setText("未知")
+        self.media_eta_label.setText("未知")
         self.browse_button.setVisible(local or (asr and self.asr_source_type.currentIndex() == 2))
         self.paste_button.setVisible(not local and not asr)
         self.asr_source_type.setVisible(asr)
@@ -999,11 +1198,13 @@ class MainWindow(QMainWindow):
         self.asr_duration_label.setVisible(asr)
         self.asr_cost_label.setVisible(asr)
         self.translate_check.setChecked(True if local else self.translate_check.isChecked())
-        self.translate_check.setEnabled(not local)
+        self.translate_check.setEnabled(not local and not media)
         if local:
             self.source_edit.setPlaceholderText("选择已有 SRT 文件")
         elif asr:
             self.source_edit.setPlaceholderText("输入 YouTube / Bilibili URL，或选择本地媒体文件")
+        elif media:
+            self.source_edit.setPlaceholderText("输入 YouTube / Bilibili 视频 URL")
         else:
             self.source_edit.setPlaceholderText("输入 YouTube URL")
 
@@ -1013,6 +1214,17 @@ class MainWindow(QMainWindow):
             self.browse_button.setVisible(local)
             self.paste_button.setVisible(False)
             self.source_edit.setPlaceholderText("选择本地音频或视频文件" if local else "输入视频 URL")
+
+    def _update_media_options(self, index: int) -> None:
+        audio_only = index == 1
+        video_only = index == 2
+        video_options = not audio_only
+        self.media_quality_row.setVisible(video_options)
+        self.media_quality_combo.setVisible(video_options)
+        self.media_container_row.setVisible(not audio_only and not video_only)
+        self.media_container_combo.setVisible(not audio_only and not video_only)
+        self.media_audio_row.setVisible(audio_only)
+        self.media_audio_combo.setVisible(audio_only)
 
     def _update_translation_options(self, enabled: bool) -> None:
         self.batch_spin.setEnabled(enabled)
@@ -1036,6 +1248,34 @@ class MainWindow(QMainWindow):
             self.output_directory = Path(path)
             self.output_label.setText(str(self.output_directory))
             save_output_directory(str(self.output_directory))
+
+    def choose_media_output_directory(self) -> None:
+        path = QFileDialog.getExistingDirectory(self, "选择媒体输出目录", str(self.media_output_directory))
+        if path:
+            self._set_media_output_directory(Path(path), custom=True)
+
+    def _set_media_output_directory(self, path: Path, *, custom: bool) -> None:
+        actual = ensure_media_output_dir(path)
+        self.media_output_directory = actual
+        self.media_output_label.setText(str(actual))
+        self.media_output_label.setToolTip(str(actual))
+        self.media_output_label.setCursorPosition(0)
+        save_media_output_directory(str(actual), custom=custom)
+
+    def copy_media_output_path(self) -> None:
+        QApplication.clipboard().setText(str(self.media_output_directory))
+
+    def reset_media_output_directory(self) -> None:
+        self._set_media_output_directory(Path(media_output_dir()), custom=False)
+
+    def open_media_output(self) -> None:
+        self.media_output_directory = ensure_media_output_dir(self.media_output_directory)
+        self.media_output_label.setText(str(self.media_output_directory))
+        self.media_output_label.setToolTip(str(self.media_output_directory))
+        if sys.platform == "win32":
+            os.startfile(str(self.media_output_directory))  # type: ignore[attr-defined]
+        else:
+            QProcess.startDetached("xdg-open", [str(self.media_output_directory)])
 
     def open_output(self) -> None:
         self.output_directory.mkdir(parents=True, exist_ok=True)
@@ -1067,6 +1307,23 @@ class MainWindow(QMainWindow):
         self.personalization_dialog = None
 
     def build_arguments(self) -> list[str]:
+        if self.mode_combo.currentIndex() == 3:
+            url = self.media_url_edit.text().strip()
+            platform = MediaDownloader.detect_platform(url)
+            arguments = [
+                "--url", url,
+                "--output-dir", str(self.media_output_directory),
+                "--download-type", str(self.media_type_combo.currentData()),
+                "--video-quality", str(self.media_quality_combo.currentData() or "best"),
+                "--video-container", self.media_container_combo.currentText().lower(),
+                "--audio-format", str(self.media_audio_combo.currentData() or "original"),
+            ]
+            cookie = bilibili_cookie_path() if platform == "bilibili" else cookie_path()
+            if cookie.is_file():
+                arguments.extend(["--cookie-file", str(cookie)])
+            if self._media_info_only:
+                arguments.append("--info-only")
+            return arguments
         source = self.source_edit.text().strip()
         source_language = self._language_code(self.source_lang)
         target_language = self._language_code(self.target_lang)
@@ -1095,13 +1352,25 @@ class MainWindow(QMainWindow):
                 arguments.extend(["--cookies", str(cookies)])
             if self.translate_check.isChecked():
                 arguments.extend(["--translate", "--target-lang", target_language, "--batch-size", str(self.batch_spin.value())])
-        if self.mode_combo.currentIndex() != 2 and self.preview_check.isChecked() and self.translate_check.isChecked():
+        if self.mode_combo.currentIndex() not in (2, 3) and self.preview_check.isChecked() and self.translate_check.isChecked():
             arguments.extend(["--preview", str(self.preview_spin.value())])
         return arguments
 
     def _start_user_task(self) -> None:
         self._auth_retry_attempted = False
         self._use_cookie_for_current_task = False
+        self._media_info_only = False
+        self.start_task()
+
+    def _start_media_info(self) -> None:
+        if not self.media_url_edit.text().strip():
+            QMessageBox.warning(self, "缺少视频链接", "请先输入 YouTube 或 Bilibili 视频链接。")
+            return
+        self._media_info_only = True
+        self.start_task()
+
+    def _start_media_download(self) -> None:
+        self._media_info_only = False
         self.start_task()
 
     @staticmethod
@@ -1111,26 +1380,46 @@ class MainWindow(QMainWindow):
     def start_task(self) -> None:
         if self.process and self.process.state() != QProcess.ProcessState.NotRunning:
             return
-        source = self.source_edit.text().strip()
+        media_task = self.mode_combo.currentIndex() == 3
+        source = self.media_url_edit.text().strip() if media_task else self.source_edit.text().strip()
         if not source:
             QMessageBox.warning(self, "缺少输入", "请输入 YouTube URL 或选择 SRT 文件。")
             return
-        if self.mode_combo.currentIndex() in (1, 2) and not Path(source).is_file() and (self.mode_combo.currentIndex() == 1 or self.asr_source_type.currentIndex() == 2):
+        if not media_task and self.mode_combo.currentIndex() in (1, 2) and not Path(source).is_file() and (self.mode_combo.currentIndex() == 1 or self.asr_source_type.currentIndex() == 2):
             QMessageBox.warning(self, "文件不存在", "请选择有效的 SRT 文件。")
             return
-        if self.mode_combo.currentIndex() == 0 and not self.source_lang.currentText().strip():
+        if not media_task and self.mode_combo.currentIndex() == 0 and not self.source_lang.currentText().strip():
             QMessageBox.warning(self, "缺少源语言", "请输入源语言代码。")
             return
+        if media_task:
+            try:
+                actual = ensure_media_output_dir(self.media_output_directory)
+                if actual != self.media_output_directory:
+                    self.media_output_directory = actual
+                    self.media_output_label.setText(str(actual))
+                    self.media_output_label.setToolTip(str(actual))
+            except OSError as error:
+                QMessageBox.critical(self, "媒体输出目录不可用", str(error))
+                return
         try:
             program, arguments = self._process_command()
         except FileNotFoundError as error:
             QMessageBox.critical(self, "POMELO Worker 缺失", str(error))
             return
         self.log.clear()
+        if media_task:
+            self.media_log.clear()
         self._reset_output_decoders()
         self.progress.setRange(0, 100)
         self.progress.setValue(0)
-        self.progress_label.setText("任务运行中 · 0%")
+        self.progress_label.setText("任务运行中")
+        if media_task:
+            self.media_progress.setRange(0, 0)
+            self.media_progress_label.setText("正在获取视频信息" if self._media_info_only else "正在准备下载")
+            self.media_speed_label.setText("—")
+            self.media_downloaded_label.setText("0 B")
+            self.media_total_label.setText("未知")
+            self.media_eta_label.setText("未知")
         self._set_running(True)
         self.process = QProcess(self)
         self.process.setWorkingDirectory(str(bundle_dir()))
@@ -1145,12 +1434,15 @@ class MainWindow(QMainWindow):
 
     def _process_command(self) -> tuple[str, list[str]]:
         arguments = self.build_arguments()
+        mode = self.mode_combo.currentIndex()
+        task_type = {0: "subtitle_download", 1: "translate_only", 2: "asr", 3: "media_download"}[mode]
+        worker_args = ["--task", task_type, *(arguments if mode == 3 else arguments[1:])]
         if is_frozen():
             executable = worker_path()
             if not executable.exists():
                 raise FileNotFoundError(f"找不到 POMELO Worker：{executable}")
-            return str(executable), arguments[1:]
-        return sys.executable, arguments
+            return str(executable), worker_args
+        return sys.executable, [str(PROJECT_DIR / "worker.py"), *worker_args]
 
     @staticmethod
     def _task_environment() -> QProcessEnvironment:
@@ -1165,6 +1457,7 @@ class MainWindow(QMainWindow):
             return
         self.append_log("正在安全取消任务……")
         self.cancel_button.setEnabled(False)
+        self.media_cancel_button.setEnabled(False)
         self.process.terminate()
         if not self.process.waitForFinished(1500):
             self.process.kill()
@@ -1212,11 +1505,156 @@ class MainWindow(QMainWindow):
         self._decode_process_bytes(b"", "stdout", final=True)
         self._decode_process_bytes(b"", "stderr", final=True)
 
+    def _consume_progress_event(self, event: dict[str, object]) -> None:
+        phase = str(event.get("phase"))
+        status = str(event.get("status", "running"))
+        if self.mode_combo.currentIndex() == 3:
+            self._consume_media_event(phase, status, event)
+            return
+        labels = {
+            "info": "正在获取视频信息",
+            "download": "正在下载字幕",
+            "merge": "正在合并或转换媒体",
+            "translation": "正在翻译字幕",
+            "asr": "正在识别音频",
+            "output": "正在合成并保存字幕",
+            "complete": "完成",
+            "failed": "已停止 / 失败",
+            "cancelled": "已取消",
+        }
+        self.progress_label.setText(labels.get(phase, phase))
+        if phase in {"info", "download", "output"} and "percent" not in event:
+            self.progress.setRange(0, 0)
+        elif phase == "asr":
+            total = int(event.get("total", 0) or 0)
+            done = int(event.get("done", 0) or 0)
+            if total > 0:
+                self.progress.setRange(0, total)
+                self.progress.setValue(min(done, total))
+                self.progress_label.setText(f"ASR {done}/{total}")
+                self.done_label.setText(f"已完成片段：{done}/{total}")
+        elif phase == "translation":
+            total = int(event.get("total", 0) or 0)
+            done = int(event.get("done", 0) or 0)
+            if total > 0:
+                self.progress.setRange(0, total)
+                self.progress.setValue(min(done, total))
+                self.done_label.setText(f"已翻译：{done}/{total}")
+            for key, widget, label in (("input_tokens", self.input_label, "输入 Token"), ("output_tokens", self.output_token_label, "输出 Token"), ("total_tokens", self.total_token_label, "累计 Token")):
+                if key in event:
+                    widget.setText(f"{label}：{int(event[key])}")
+        elif "percent" in event:
+            percent = max(0, min(100, float(event["percent"])))
+            self.progress.setRange(0, 100)
+            self.progress.setValue(int(percent))
+        if phase == "complete" and status == "success":
+            self.progress.setRange(0, 100)
+            self.progress.setValue(100)
+
+    @staticmethod
+    def _format_bytes(value: object) -> str:
+        try:
+            amount = float(value or 0)
+        except (TypeError, ValueError):
+            return "未知"
+        if amount <= 0:
+            return "0 B"
+        units = ("B", "KB", "MB", "GB", "TB")
+        for unit in units:
+            if amount < 1024 or unit == units[-1]:
+                return f"{amount:.1f} {unit}"
+            amount /= 1024
+        return "未知"
+
+    def _consume_media_event(self, phase: str, status: str, event: dict[str, object]) -> None:
+        labels = {
+            "info": "正在获取视频信息",
+            "download": "正在下载" + ("音频流" if event.get("stream") == "audio" else "视频流"),
+            "merge": "正在合并或转换格式",
+            "media_info": "视频信息已获取",
+            "complete": "下载完成",
+            "failed": "下载失败",
+            "cancelled": "已取消下载",
+        }
+        self.media_progress_label.setText(labels.get(phase, phase))
+        if phase == "media_info" and status == "success":
+            self._media_info = event
+            self.media_info_label.setText(
+                f"{event.get('title', '未知标题')} · {event.get('uploader', '未知作者')} · "
+                f"{event.get('platform', '未知平台')} · {event.get('duration_text', '未知时长')}"
+            )
+            heights = event.get("heights", [])
+            current = self.media_quality_combo.currentData()
+            self.media_quality_combo.clear()
+            self.media_quality_combo.addItem("最佳可用画质", "best")
+            if isinstance(heights, list):
+                available_heights = sorted((int(h) for h in heights), reverse=True)
+                for height in available_heights:
+                    self.media_quality_combo.addItem(f"{height}p", f"{height}p")
+                preferred = 1080 if 1080 in available_heights else max(
+                    (height for height in available_heights if height < 1080),
+                    default=max(available_heights, default=0),
+                )
+                if preferred:
+                    preferred_code = f"{preferred}p"
+                    self.media_quality_combo.setCurrentIndex(self.media_quality_combo.findData(preferred_code))
+                    if preferred != 1080:
+                        self.media_info_label.setText(
+                            self.media_info_label.text() + f" · 源无 1080p，默认选择可用的 {preferred}p"
+                        )
+            formats = event.get("formats", [])
+            summary = []
+            if isinstance(formats, list):
+                for item in formats:
+                    if not isinstance(item, dict):
+                        continue
+                    bits = [str(item.get("ext") or "")]
+                    if item.get("height"):
+                        bits.append(f"{item['height']}p")
+                    if item.get("fps"):
+                        bits.append(f"{item['fps']}fps")
+                    if item.get("vcodec") not in (None, "none"):
+                        bits.append(str(item["vcodec"]))
+                    if item.get("acodec") not in (None, "none"):
+                        bits.append(str(item["acodec"]))
+                    size = item.get("filesize")
+                    if size:
+                        bits.append(self._format_bytes(size))
+                    summary.append(" / ".join(bits))
+            self.media_formats_label.setText("可用格式：" + ("；".join(summary[:12]) or "格式详情未知"))
+        elif phase == "download":
+            self.media_downloaded_label.setText(self._format_bytes(event.get("downloaded_bytes")))
+            self.media_total_label.setText(self._format_bytes(event.get("total_bytes")) if event.get("total_bytes") else "未知")
+            speed = event.get("speed")
+            self.media_speed_label.setText(f"{self._format_bytes(speed)}/s" if speed else "—")
+            eta = event.get("eta")
+            self.media_eta_label.setText(f"{int(eta)} 秒" if isinstance(eta, (int, float)) else "未知")
+            if event.get("percent") is not None:
+                self.media_progress.setRange(0, 100)
+                self.media_progress.setValue(int(max(0, min(100, float(event["percent"])))))
+            else:
+                self.media_progress.setRange(0, 0)
+        elif phase in {"info", "merge"}:
+            self.media_progress.setRange(0, 0)
+        elif phase == "complete" and status == "success":
+            self.media_progress.setRange(0, 100)
+            self.media_progress.setValue(100)
+        message = str(event.get("message") or "")
+        if message:
+            self.media_log.appendPlainText(message)
+
     def consume_output(self, text: str) -> None:
         for line in text.splitlines():
             if not line:
                 continue
-            self.append_log(line)
+            if self.mode_combo.currentIndex() == 3:
+                self.media_log.appendPlainText(line)
+            else:
+                self.append_log(line)
+            event = parse_progress_event(line)
+            if event:
+                self._consume_progress_event(event)
+                continue
             progress = parse_progress_line(line)
             if progress:
                 total = int(progress["total"])
@@ -1255,6 +1693,15 @@ class MainWindow(QMainWindow):
         self.read_stderr()
         self._flush_output()
         self._set_running(False)
+        if self.mode_combo.currentIndex() == 3:
+            if self._media_info_only:
+                self._media_info_only = False
+                self.media_progress_label.setText("视频信息已获取" if exit_code == 0 else "获取视频信息失败")
+            elif exit_code != 0:
+                self.media_progress_label.setText("下载已取消或失败")
+            self.media_info_button.setEnabled(True)
+            self.media_paste_button.setEnabled(True)
+            return
         if exit_code != 0 and self._authentication_intercepted() and not self._auth_retry_attempted:
             self._auth_retry_attempted = True
             if has_cookie_file():
@@ -1285,8 +1732,15 @@ class MainWindow(QMainWindow):
     def _set_running(self, running: bool) -> None:
         self.start_button.setEnabled(not running)
         self.cancel_button.setEnabled(running)
+        self.media_start_button.setEnabled(not running)
+        self.media_cancel_button.setEnabled(running)
+        self.media_info_button.setEnabled(not running)
+        self.media_paste_button.setEnabled(not running)
         self.mode_combo.setEnabled(not running)
         self.source_edit.setEnabled(not running)
+        self.media_url_edit.setEnabled(not running)
+        for button in self.nav_buttons:
+            button.setEnabled(not running)
 
     def append_log(self, text: str) -> None:
         self.log.appendPlainText(text)

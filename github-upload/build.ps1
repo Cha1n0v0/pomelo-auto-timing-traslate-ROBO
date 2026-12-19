@@ -1,14 +1,14 @@
-﻿$ErrorActionPreference = 'Stop'
+$ErrorActionPreference = 'Stop'
 
 $ProjectRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
 $Python = if ($env:POMELO_PYTHON) { $env:POMELO_PYTHON } else { 'python' }
 $BuildRoot = Join-Path $ProjectRoot 'build'
 $DistRoot = Join-Path $ProjectRoot 'dist'
 $WorkRoot = Join-Path $BuildRoot 'work'
-$ReleaseRoot = Join-Path $DistRoot 'POMELO-v1.1.0-beta.1'
-$Version = '1.1.0-beta.1'
+$ReleaseRoot = Join-Path $DistRoot 'POMELO-v1.2.0-beta.1-rebuild'
+$Version = '1.2.0-beta.1'
 $PreviousVersion = '1.0.0'
-$ArchivePath = Join-Path $DistRoot "POMELO-v$Version-win64-portable.zip"
+$ArchivePath = Join-Path $DistRoot "POMELO-v$Version-win64-portable-rebuild.zip"
 
 function Invoke-Checked([string]$File, [string[]]$Arguments) {
     & $File @Arguments
@@ -24,13 +24,13 @@ if (-not (Get-Command $Python -ErrorAction SilentlyContinue)) {
 
 $dependencyArgs = @('-c', 'import PyInstaller, PySide6, openai, dotenv, yt_dlp, yt_dlp_ejs; print(1)')
 Invoke-Checked $Python $dependencyArgs
-$syntaxArgs = @('-m', 'py_compile', 'app_paths.py', 'api_config.py', 'cookie_manager.py', 'worker.py', 'gui.py', 'youtube-subtitle-tool.py', 'translator.py', 'asr.py', 'asr_pipeline.py', 'test_gui.py', 'test_translator.py')
+$syntaxArgs = @('-m', 'py_compile', 'app_paths.py', 'api_config.py', 'cookie_manager.py', 'worker.py', 'gui.py', 'youtube-subtitle-tool.py', 'media_downloader.py', 'translator.py', 'asr.py', 'asr_pipeline.py', 'test_gui.py', 'test_media_downloader.py', 'test_translator.py', 'test_worker.py')
 Invoke-Checked $Python $syntaxArgs
 
 $oldQtPlatform = $env:QT_QPA_PLATFORM
 $env:QT_QPA_PLATFORM = 'offscreen'
 try {
-    $testArgs = @('-m', 'unittest', 'test_gui.py', 'test_translator.py')
+    $testArgs = @('-m', 'unittest', 'test_gui.py', 'test_media_downloader.py', 'test_translator.py', 'test_worker.py')
     Invoke-Checked $Python $testArgs
 } finally {
     if ($null -eq $oldQtPlatform) { Remove-Item Env:QT_QPA_PLATFORM -ErrorAction SilentlyContinue }
@@ -47,11 +47,6 @@ New-Item -ItemType Directory -Path $DistRoot -Force | Out-Null
 
 $buildArgs = @('-m', 'PyInstaller', '--noconfirm', '--clean', '--distpath', $DistRoot, '--workpath', $WorkRoot, (Join-Path $ProjectRoot 'pomelo.spec'))
 Invoke-Checked $Python $buildArgs
-
-$PyInstallerRoot = Join-Path $DistRoot 'POMELO'
-if (Test-Path -LiteralPath $PyInstallerRoot) {
-    Move-Item -LiteralPath $PyInstallerRoot -Destination $ReleaseRoot -Force
-}
 
 if (-not (Test-Path -LiteralPath (Join-Path $ReleaseRoot 'POMELO.exe'))) {
     throw 'Build result is missing POMELO.exe'
@@ -98,6 +93,3 @@ if (-not (Test-Path -LiteralPath $ArchivePath)) {
 
 Write-Host "POMELO v$Version build completed: $ReleaseRoot"
 Write-Host "Portable archive: $ArchivePath"
-
-
-

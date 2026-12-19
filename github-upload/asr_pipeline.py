@@ -104,7 +104,21 @@ class AsrPipeline:
                 stats = TranslationStats()
                 if job.translate:
                     original_content = _write_srt(rows)
-                    translated, stats = translate_srt(original_content, job.target_language, 30, None, job.output_dir)
+                    def report_translation(done: int, total: int, batch: int, translation_stats: TranslationStats) -> None:
+                        if progress:
+                            progress({
+                                "phase": "translation",
+                                "status": "running",
+                                "done": done,
+                                "total": total,
+                                "percent": done / total * 100 if total else 100,
+                                "batch": batch,
+                                "input_tokens": translation_stats.input_tokens,
+                                "output_tokens": translation_stats.output_tokens,
+                                "total_tokens": translation_stats.total_tokens,
+                            })
+
+                    translated, stats = translate_srt(original_content, job.target_language, 30, None, job.output_dir, progress=report_translation)
                     translated_path = job.output_dir / f"{stem}_zh-CN.srt" if job.target_language == "zh-CN" else job.output_dir / f"{stem}_{_safe(job.target_language)}.srt"
                     translated_entries = parse_srt(translated)
                     original_entries = parse_srt(original_content)

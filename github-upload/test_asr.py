@@ -123,6 +123,29 @@ class AsrTests(unittest.TestCase):
                 with self.assertRaises(AsrPermanentError):
                     DeepSeekAsrClient("key", sleep=lambda _seconds: None).recognize(path)
 
+    def test_asr_translation_reports_translation_progress(self):
+        class FakeClient:
+            def recognize(self, _path):
+                return SimpleNamespace(request_id="x", text="片段", duration_ms=100)
+
+        events = []
+
+        def fake_translate(content, _target, _batch, _preview, _project, progress=None):
+            if progress:
+                progress(1, 2, 1, SimpleNamespace(input_tokens=3, output_tokens=4, total_tokens=7))
+            return content, SimpleNamespace(input_tokens=3, output_tokens=4, total_tokens=7)
+
+        with temporary_directory() as directory, patch.dict(os.environ, {"POMELO_ASR_TEMP_DIR": directory}):
+            root = Path(directory)
+            source = root / "translate.wav"
+            make_wav(source)
+            pipeline = AsrPipeline(client=FakeClient(), sleep_log=lambda _message: None)
+            with patch("asr_pipeline.normalize_audio", side_effect=lambda source_path, _destination: source_path), patch("asr_pipeline.probe_audio", return_value=SimpleNamespace(duration_ms=4000)), patch("subprocess.run", return_value=SimpleNamespace(returncode=0)), patch("asr_pipeline.translate_srt", side_effect=fake_translate):
+                pipeline.run(AsrJob(source=source, output_dir=root / "out", translate=True), progress=events.append)
+        translation_events = [event for event in events if event.get("phase") == "translation"]
+        self.assertEqual(translation_events[0]["done"], 1)
+        self.assertEqual(translation_events[0]["total_tokens"], 7)
+
     def test_retryable_429_then_success(self):
         calls = {"count": 0}
 
